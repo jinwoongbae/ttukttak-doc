@@ -61,6 +61,10 @@ pub struct App {
     confirm_close: bool,
     /// What to do once the "save first?" question is answered.
     pending: Option<Pending>,
+    /// The colours the 글자 색 / 형광펜 buttons put on, and colours used lately.
+    pen_text: Option<Color>,
+    pen_marker: Option<Color>,
+    recent_colors: Vec<Color>,
     /// The "save as which kind?" window is open.
     choose_format: bool,
     /// What waits for that save to finish (closing a tab or the window).
@@ -133,6 +137,9 @@ impl App {
             confirm_close: false,
             pending: None,
             choose_format: false,
+            pen_text: Some(Color(255, 0, 0)),
+            pen_marker: Some(Color(255, 255, 0)),
+            recent_colors: Vec::new(),
             after_save: None,
             want_focus: true,
             interrupt_ime: false,
@@ -998,13 +1005,11 @@ impl App {
                     self.ed.restyle(&|s| s.vert = if sub { 0 } else { -1 });
                 }
                 ui.add_space(4.0);
-                let c = Color32::from_rgb(cs.color.0, cs.color.1, cs.color.2);
-                if let Some(col) = color_button(ui, "color", "가", c, "글자 색", false) {
+                if let Some(col) = color_button(ui, Ink::Text, &mut self.pen_text, &mut self.recent_colors, Some(cs.color), "글자 색") {
                     let col = col.unwrap_or(Color(0, 0, 0));
                     self.ed.restyle(&|s| s.color = col);
                 }
-                let h = cs.highlight.map(|h| Color32::from_rgb(h.0, h.1, h.2)).unwrap_or(Color32::TRANSPARENT);
-                if let Some(col) = color_button(ui, "highlight", "가", h, "형광펜", true) {
+                if let Some(col) = color_button(ui, Ink::Marker, &mut self.pen_marker, &mut self.recent_colors, cs.highlight, "형광펜") {
                     self.ed.restyle(&|s| s.highlight = col);
                 }
             });
@@ -1426,6 +1431,8 @@ impl eframe::App for App {
                     self.ed.insert("고친 내용");
                     self.choose_format = true;
                 }
+                Ok("colors") => egui::Popup::open_id(&ctx, egui::Id::new("ink-text").with("pop")),
+                Ok("markers") => egui::Popup::open_id(&ctx, egui::Id::new("ink-marker").with("pop")),
                 Ok("tabs") => {
                     for p in std::env::var("TTDOC_OPEN2").unwrap_or_default().split(';').filter(|p| !p.is_empty()) {
                         self.open(PathBuf::from(p));
@@ -1644,62 +1651,246 @@ fn small_icon(ui: &mut egui::Ui, icon: Icon, on: bool, tip: &str) -> egui::Respo
     resp.on_hover_text(tip)
 }
 
-const PALETTE: [(u8, u8, u8); 20] = [
-    (0, 0, 0), (89, 89, 89), (128, 128, 128), (191, 191, 191), (255, 255, 255),
+/// Office-like theme colours: the top row, then tints and shades of each below.
+const THEME: [(u8, u8, u8); 10] = [
+    (0, 0, 0), (255, 255, 255), (231, 230, 230), (68, 84, 106), (68, 114, 196),
+    (237, 125, 49), (165, 165, 165), (255, 192, 0), (91, 155, 213), (112, 173, 71),
+];
+const STANDARD: [(u8, u8, u8); 10] = [
     (192, 0, 0), (255, 0, 0), (255, 192, 0), (255, 255, 0), (146, 208, 80),
     (0, 176, 80), (0, 176, 240), (0, 112, 192), (0, 32, 96), (112, 48, 160),
-    (255, 230, 153), (198, 239, 206), (189, 215, 238), (248, 203, 173), (217, 210, 233),
+];
+/// Highlighter colours (Word's set, which docx can store as real highlights).
+const MARKERS: [(u8, u8, u8); 15] = [
+    (255, 255, 0), (0, 255, 0), (0, 255, 255), (255, 0, 255), (0, 0, 255),
+    (255, 0, 0), (0, 0, 128), (0, 128, 128), (0, 128, 0), (128, 0, 128),
+    (128, 0, 0), (128, 128, 0), (128, 128, 128), (192, 192, 192), (255, 192, 203),
 ];
 
-/// A letter over a colour bar that opens a palette. Returns `Some(None)` for "none".
-fn color_button(ui: &mut egui::Ui, id: &str, letter: &str, c: Color32, tip: &str, allow_none: bool) -> Option<Option<Color>> {
-    let (rect, resp) = ui.allocate_exact_size(egui::vec2(28.0, 24.0), Sense::click());
-    small_frame(ui, rect, &resp, false);
+/// A tint (t > 0, toward white) or shade (t < 0, toward black) of a colour.
+fn tint(c: (u8, u8, u8), t: f32) -> (u8, u8, u8) {
+    let f = |v: u8| {
+        let v = v as f32;
+        (if t >= 0.0 { v + (255.0 - v) * t } else { v * (1.0 + t) }).round() as u8
+    };
+    (f(c.0), f(c.1), f(c.2))
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub enum Ink {
+    Text,
+    Marker,
+}
+
+/// One swatch; true when clicked.
+fn swatch(ui: &mut egui::Ui, c: (u8, u8, u8), size: f32, selected: bool, tip: &str) -> bool {
+    let (r, resp) = ui.allocate_exact_size(egui::vec2(size, size), Sense::click());
     let p = ui.painter();
-    let mut ink = theme::TEXT;
-    if allow_none {
-        // Highlighter: the letter sits on the colour, like marked text.
-        let back = Rect::from_center_size(rect.center() - egui::vec2(0.0, 2.0), egui::vec2(16.0, 15.0));
-        let fill = if c == Color32::TRANSPARENT { Color32::from_rgb(255, 230, 0) } else { c };
-        p.rect_filled(back, 2.0, fill);
-        ink = Color32::BLACK;
+    p.rect_filled(r, 3.0, Color32::from_rgb(c.0, c.1, c.2));
+    p.rect_stroke(r, 3.0, Stroke::new(1.0, Color32::from_white_alpha(28)), egui::StrokeKind::Inside);
+    if selected || resp.hovered() {
+        p.rect_stroke(r.expand(2.0), 4.0, Stroke::new(1.5, if selected { theme::ACCENT } else { Color32::WHITE }), egui::StrokeKind::Inside);
     }
-    p.text(rect.center() - egui::vec2(0.0, 3.0), egui::Align2::CENTER_CENTER, letter, egui::FontId::proportional(13.0), ink);
-    let bar = Rect::from_min_max(egui::pos2(rect.left() + 6.0, rect.bottom() - 5.0), egui::pos2(rect.right() - 6.0, rect.bottom() - 2.5));
-    if allow_none {
-    } else if c == Color32::TRANSPARENT {
-        p.rect_stroke(bar, 1.0, Stroke::new(1.0, theme::TEXT_DIM), egui::StrokeKind::Inside);
-    } else {
-        p.rect_filled(bar, 1.0, c);
+    let resp = if tip.is_empty() { resp } else { resp.on_hover_text(tip) };
+    resp.clicked()
+}
+
+fn section_title(ui: &mut egui::Ui, t: &str) {
+    ui.add_space(4.0);
+    ui.label(egui::RichText::new(t).size(11.5).color(theme::TEXT_DIM));
+}
+
+/// A split button as in Word: the letter puts on the pen's colour, the arrow
+/// opens the palette (whose pick becomes the pen). Returns the colour to put
+/// on, `Some(None)` meaning none.
+fn color_button(ui: &mut egui::Ui, kind: Ink, pen: &mut Option<Color>, recent: &mut Vec<Color>, current: Option<Color>, tip: &str) -> Option<Option<Color>> {
+    let id = egui::Id::new(match kind {
+        Ink::Text => "ink-text",
+        Ink::Marker => "ink-marker",
+    });
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(40.0, 24.0), Sense::hover());
+    let main = Rect::from_min_max(rect.min, egui::pos2(rect.left() + 27.0, rect.bottom()));
+    let arrow = Rect::from_min_max(egui::pos2(main.right(), rect.top()), rect.max);
+    let main_resp = ui.interact(main, id.with("main"), Sense::click());
+    let arrow_resp = ui.interact(arrow, id.with("arrow"), Sense::click());
+    let open = egui::Popup::is_id_open(ui.ctx(), id.with("pop"));
+    let p = ui.painter();
+    if main_resp.hovered() || arrow_resp.hovered() || open {
+        p.rect_filled(rect, 4.0, theme::HOVER);
+        p.vline(main.right(), rect.y_range().shrink(4.0), Stroke::new(1.0, Color32::from_rgb(72, 78, 88)));
     }
-    let resp = resp.on_hover_text(tip);
-    let mut picked = None;
-    egui::Popup::from_toggle_button_response(&resp).id(egui::Id::new(id).with("pop")).show(|ui| {
-        ui.spacing_mut().item_spacing = egui::vec2(3.0, 3.0);
-        if allow_none && ui.button("없음").clicked() {
-            picked = Some(None);
-            ui.close();
+    if arrow_resp.hovered() || open {
+        p.rect_filled(arrow, egui::CornerRadius { nw: 0, sw: 0, ne: 4, se: 4 }, Color32::from_rgb(64, 70, 80));
+    }
+    let pen_col = pen.map(|c| Color32::from_rgb(c.0, c.1, c.2));
+    match kind {
+        Ink::Text => {
+            p.text(main.center() - egui::vec2(0.0, 3.0), egui::Align2::CENTER_CENTER, "가", egui::FontId::proportional(13.5), theme::TEXT);
+            let bar = Rect::from_min_max(egui::pos2(main.left() + 6.0, main.bottom() - 6.0), egui::pos2(main.right() - 5.0, main.bottom() - 3.0));
+            p.rect_filled(bar, 1.0, pen_col.unwrap_or(Color32::BLACK));
         }
-        for row in PALETTE.chunks(5) {
+        Ink::Marker => {
+            // A highlighter pen: the letter on a strip of the pen's colour.
+            let back = Rect::from_center_size(main.center() + egui::vec2(0.5, 0.0), egui::vec2(17.0, 16.0));
+            match pen_col {
+                Some(c) => {
+                    p.rect_filled(back, 3.0, c);
+                }
+                None => {
+                    p.rect_stroke(back, 3.0, Stroke::new(1.0, theme::TEXT_DIM), egui::StrokeKind::Inside);
+                }
+            }
+            p.text(back.center(), egui::Align2::CENTER_CENTER, "가", egui::FontId::proportional(12.5), if pen_col.is_some() { Color32::BLACK } else { theme::TEXT });
+        }
+    }
+    let c = arrow.center() + egui::vec2(0.0, 1.0);
+    p.add(egui::Shape::convex_polygon(vec![c + egui::vec2(-3.5, -2.0), c + egui::vec2(3.5, -2.0), c + egui::vec2(0.0, 2.0)], if arrow_resp.hovered() || open { Color32::WHITE } else { theme::TEXT_DIM }, Stroke::NONE));
+    let what = match kind {
+        Ink::Text => "글자 색",
+        Ink::Marker => "형광펜",
+    };
+    let main_resp = main_resp.on_hover_text(format!("{tip}: 이 색 칠하기"));
+    let arrow_resp = arrow_resp.on_hover_text(format!("{what} 고르기"));
+    let mut picked = None;
+    if main_resp.clicked() {
+        picked = Some(*pen);
+    }
+    let mut chosen: Option<Option<Color>> = None;
+    let cur = current.map(|c| (c.0, c.1, c.2));
+    egui::Popup::from_toggle_button_response(&arrow_resp).id(id.with("pop")).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
+        ui.spacing_mut().item_spacing = egui::vec2(4.0, 4.0);
+        let sz = 18.0;
+        ui.set_width(10.0 * sz + 9.0 * 4.0);
+        match kind {
+            Ink::Text => {
+                // "자동" = black, as Hangul and Word start with.
+                let (r, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 26.0), Sense::click());
+                if resp.hovered() {
+                    ui.painter().rect_filled(r, 4.0, theme::HOVER);
+                }
+                let sw = Rect::from_center_size(egui::pos2(r.left() + 14.0, r.center().y), egui::vec2(16.0, 16.0));
+                ui.painter().rect_filled(sw, 3.0, Color32::BLACK);
+                ui.painter().rect_stroke(sw, 3.0, Stroke::new(1.0, Color32::from_white_alpha(40)), egui::StrokeKind::Inside);
+                ui.painter().text(egui::pos2(sw.right() + 10.0, r.center().y), egui::Align2::LEFT_CENTER, "자동 (검정)", egui::FontId::proportional(13.0), theme::TEXT);
+                if resp.clicked() {
+                    chosen = Some(Some(Color(0, 0, 0)));
+                }
+                section_title(ui, "테마 색");
+                ui.horizontal(|ui| {
+                    for c in THEME {
+                        if swatch(ui, c, sz, cur == Some(c), "") {
+                            chosen = Some(Some(Color(c.0, c.1, c.2)));
+                        }
+                    }
+                });
+                ui.add_space(2.0);
+                for row in 0..5 {
+                    ui.horizontal(|ui| {
+                        for c in THEME {
+                            // Black gets lighter greys and white darker ones; the rest tints then shades.
+                            let t = match c {
+                                (0, 0, 0) => [0.5, 0.35, 0.25, 0.15, 0.05][row],
+                                (255, 255, 255) => [-0.05, -0.15, -0.25, -0.35, -0.5][row],
+                                _ => [0.8, 0.6, 0.4, -0.25, -0.5][row],
+                            };
+                            let c = tint(c, t);
+                            if swatch(ui, c, sz, cur == Some(c), "") {
+                                chosen = Some(Some(Color(c.0, c.1, c.2)));
+                            }
+                        }
+                    });
+                }
+                section_title(ui, "표준 색");
+                ui.horizontal(|ui| {
+                    for c in STANDARD {
+                        if swatch(ui, c, sz, cur == Some(c), "") {
+                            chosen = Some(Some(Color(c.0, c.1, c.2)));
+                        }
+                    }
+                });
+            }
+            Ink::Marker => {
+                let (r, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 26.0), Sense::click());
+                if resp.hovered() {
+                    ui.painter().rect_filled(r, 4.0, theme::HOVER);
+                }
+                let sw = Rect::from_center_size(egui::pos2(r.left() + 14.0, r.center().y), egui::vec2(16.0, 16.0));
+                ui.painter().rect_stroke(sw, 3.0, Stroke::new(1.0, theme::TEXT_DIM), egui::StrokeKind::Inside);
+                ui.painter().line_segment([sw.left_bottom(), sw.right_top()], Stroke::new(1.2, Color32::from_rgb(230, 80, 80)));
+                ui.painter().text(egui::pos2(sw.right() + 10.0, r.center().y), egui::Align2::LEFT_CENTER, "형광펜 없음", egui::FontId::proportional(13.0), theme::TEXT);
+                if resp.clicked() {
+                    chosen = Some(None);
+                }
+                section_title(ui, "형광펜 색");
+                for row in MARKERS.chunks(5) {
+                    ui.horizontal(|ui| {
+                        for &c in row {
+                            if swatch(ui, c, 2.0 * sz + 4.0, cur == Some(c), "") {
+                                chosen = Some(Some(Color(c.0, c.1, c.2)));
+                            }
+                        }
+                    });
+                }
+            }
+        }
+        if !recent.is_empty() {
+            section_title(ui, "최근에 쓴 색");
             ui.horizontal(|ui| {
-                for &(r, g, b) in row {
-                    let (sr, sresp) = ui.allocate_exact_size(egui::vec2(20.0, 20.0), Sense::click());
-                    ui.painter().rect_filled(sr, 3.0, Color32::from_rgb(r, g, b));
-                    ui.painter().rect_stroke(sr, 3.0, Stroke::new(1.0, if sresp.hovered() { Color32::WHITE } else { Color32::from_black_alpha(120) }), egui::StrokeKind::Inside);
-                    if sresp.clicked() {
-                        picked = Some(Some(Color(r, g, b)));
-                        ui.close();
+                for c in recent.clone() {
+                    let c = (c.0, c.1, c.2);
+                    if swatch(ui, c, sz, cur == Some(c), "") {
+                        chosen = Some(Some(Color(c.0, c.1, c.2)));
                     }
                 }
             });
         }
-        let mut custom = if c == Color32::TRANSPARENT { Color32::YELLOW } else { c };
-        ui.horizontal(|ui| {
-            ui.label(egui::RichText::new("다른 색").small().color(theme::TEXT_DIM));
-            if ui.color_edit_button_srgba(&mut custom).changed() {
-                picked = Some(Some(Color(custom.r(), custom.g(), custom.b())));
+        ui.add_space(4.0);
+        ui.separator();
+        // Any colour: a picker that opens inside the palette.
+        let more_id = id.with("more");
+        let mut more = ui.data(|d| d.get_temp::<bool>(more_id).unwrap_or(false));
+        let (r, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 26.0), Sense::click());
+        if resp.hovered() {
+            ui.painter().rect_filled(r, 4.0, theme::HOVER);
+        }
+        // A small colour wheel.
+        let wc = egui::pos2(r.left() + 14.0, r.center().y);
+        for k in 0..12 {
+            let a0 = k as f32 / 12.0 * std::f32::consts::TAU;
+            let a1 = (k + 1) as f32 / 12.0 * std::f32::consts::TAU;
+            let col: Color32 = egui::ecolor::Hsva::new(k as f32 / 12.0, 0.85, 0.95, 1.0).into();
+            ui.painter().add(egui::Shape::convex_polygon(vec![wc, wc + egui::vec2(a0.cos(), a0.sin()) * 8.0, wc + egui::vec2(a1.cos(), a1.sin()) * 8.0], col, Stroke::NONE));
+        }
+        ui.painter().text(egui::pos2(r.left() + 32.0, r.center().y), egui::Align2::LEFT_CENTER, if more { "다른 색 닫기" } else { "다른 색…" }, egui::FontId::proportional(13.0), theme::TEXT);
+        if resp.clicked() {
+            more = !more;
+            ui.data_mut(|d| d.insert_temp(more_id, more));
+        }
+        if more {
+            let mut c = pen_col.or(current.map(|c| Color32::from_rgb(c.0, c.1, c.2))).unwrap_or(Color32::BLACK);
+            if egui::color_picker::color_picker_color32(ui, &mut c, egui::color_picker::Alpha::Opaque) {
+                // Live: the pen follows; applied when the palette closes with "적용".
+                *pen = Some(Color(c.r(), c.g(), c.b()));
             }
-        });
+            if ui.add(egui::Button::new("이 색 적용").min_size(egui::vec2(ui.available_width(), 26.0))).clicked() {
+                chosen = Some(Some(Color(c.r(), c.g(), c.b())));
+            }
+        }
+        if chosen.is_some() {
+            ui.data_mut(|d| d.insert_temp(more_id, false));
+            ui.close();
+        }
     });
+    if let Some(c) = chosen {
+        *pen = c;
+        if let Some(col) = c
+            && !matches!(kind, Ink::Marker)
+        {
+            recent.retain(|r| *r != col);
+            recent.insert(0, col);
+            recent.truncate(10);
+        }
+        picked = Some(c);
+    }
     picked
 }
