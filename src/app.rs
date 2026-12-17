@@ -1703,10 +1703,17 @@ fn swatch(ui: &mut egui::Ui, c: (u8, u8, u8), size: f32, selected: bool, tip: &s
     p.rect_filled(r, 3.0, Color32::from_rgb(c.0, c.1, c.2));
     p.rect_stroke(r, 3.0, Stroke::new(1.0, Color32::from_white_alpha(28)), egui::StrokeKind::Inside);
     if selected || resp.hovered() {
-        p.rect_stroke(r.expand(2.0), 4.0, Stroke::new(1.5, if selected { theme::ACCENT } else { Color32::WHITE }), egui::StrokeKind::Inside);
+        swatch_ring(p, r, if selected { theme::ACCENT } else { Color32::WHITE });
     }
     let resp = if tip.is_empty() { resp } else { resp.on_hover_text(tip) };
     resp.clicked()
+}
+
+/// The hover/selected mark, kept inside the swatch so it never touches a neighbour:
+/// a 2px ring in `col` with a thin dark line inside so it shows on any colour.
+fn swatch_ring(p: &egui::Painter, r: Rect, col: Color32) {
+    p.rect_stroke(r, 3.0, Stroke::new(2.0, col), egui::StrokeKind::Inside);
+    p.rect_stroke(r.shrink(2.0), 1.5, Stroke::new(1.0, Color32::from_black_alpha(150)), egui::StrokeKind::Inside);
 }
 
 fn section_title(ui: &mut egui::Ui, t: &str) {
@@ -1865,7 +1872,7 @@ fn color_button(ui: &mut egui::Ui, kind: Ink, pen: &mut Option<Color>, recent: &
                             p.rect_filled(r, 3.0, Color32::from_rgb(c.0, c.1, c.2));
                             p.rect_stroke(r, 3.0, Stroke::new(1.0, Color32::from_white_alpha(28)), egui::StrokeKind::Inside);
                             if cur == Some(k) || resp.hovered() {
-                                p.rect_stroke(r.expand(2.0), 4.0, Stroke::new(1.5, if cur == Some(k) { theme::ACCENT } else { Color32::WHITE }), egui::StrokeKind::Inside);
+                                swatch_ring(p, r, if cur == Some(k) { theme::ACCENT } else { Color32::WHITE });
                             }
                             let resp = resp.on_hover_text(format!("#{:02X}{:02X}{:02X}\n오른쪽 클릭: 내 색에서 빼기", c.0, c.1, c.2));
                             if resp.clicked() {
