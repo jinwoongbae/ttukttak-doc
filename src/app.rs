@@ -1108,77 +1108,99 @@ impl App {
 
     fn insert_group(&mut self, ui: &mut egui::Ui) {
         let resp = tool_button(ui, Icon::Table, "표", "표 만들기와 고치기");
-        egui::Popup::from_toggle_button_response(&resp).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
-            ui.set_min_width(220.0);
-            ui.label(egui::RichText::new("표 만들기").color(theme::TEXT_DIM).small());
-            // Hover a size on the grid, click to make it.
+        egui::Popup::from_toggle_button_response(&resp).id(egui::Id::new("table-menu")).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
+            const CELL: f32 = 22.0;
             let (rows, cols) = (8usize, 10usize);
-            let cell = 18.0;
-            let (rect, gr) = ui.allocate_exact_size(egui::vec2(cols as f32 * cell, rows as f32 * cell), Sense::click());
-            let hover = gr.hover_pos().map(|p| (((p.y - rect.top()) / cell) as usize + 1, ((p.x - rect.left()) / cell) as usize + 1));
+            let width = cols as f32 * CELL;
+            ui.set_width(width);
+            ui.spacing_mut().item_spacing.y = 6.0;
+            section_title(ui, "표 만들기");
+            // Hover a size on the grid, click to make it.
+            let (rect, gr) = ui.allocate_exact_size(egui::vec2(width, rows as f32 * CELL), Sense::click());
+            let hover = gr.hover_pos().map(|p| ((((p.y - rect.top()) / CELL) as usize + 1).min(rows), (((p.x - rect.left()) / CELL) as usize + 1).min(cols)));
             let p = ui.painter();
             for r in 0..rows {
                 for c in 0..cols {
-                    let cr = Rect::from_min_size(rect.min + egui::vec2(c as f32 * cell, r as f32 * cell), egui::vec2(cell, cell)).shrink(1.5);
+                    let cr = Rect::from_min_size(rect.min + egui::vec2(c as f32 * CELL, r as f32 * CELL), egui::vec2(CELL, CELL)).shrink(2.0);
                     let on = hover.is_some_and(|(hr, hc)| r < hr && c < hc);
-                    p.rect_filled(cr, 2.0, if on { theme::ACCENT_DIM } else { Color32::from_rgb(44, 48, 55) });
-                    p.rect_stroke(cr, 2.0, Stroke::new(1.0, if on { theme::ACCENT } else { theme::BORDER }), egui::StrokeKind::Inside);
+                    p.rect_filled(cr, 3.0, if on { theme::ACCENT_DIM } else { Color32::from_rgb(42, 46, 53) });
+                    p.rect_stroke(cr, 3.0, Stroke::new(1.0, if on { theme::ACCENT } else { Color32::from_rgb(56, 61, 70) }), egui::StrokeKind::Inside);
                 }
             }
-            let (hr, hc) = hover.map(|(r, c)| (r.min(rows), c.min(cols))).unwrap_or(self.new_table);
-            ui.label(format!("{hr} 줄 × {hc} 칸"));
-            if gr.clicked() {
+            let label = match hover {
+                Some((hr, hc)) => format!("{hr} 줄 × {hc} 칸"),
+                None => "칸 위에 마우스를 올려 크기 고르기".into(),
+            };
+            ui.vertical_centered(|ui| {
+                ui.label(egui::RichText::new(label).size(13.0).color(if hover.is_some() { Color32::WHITE } else { theme::TEXT_DIM }));
+            });
+            if gr.clicked()
+                && let Some((hr, hc)) = hover
+            {
                 self.ed.insert_table(hr, hc);
                 self.after_edit();
                 ui.close();
             }
+            // Bigger than the grid: type the size.
             ui.horizontal(|ui| {
-                ui.add(egui::DragValue::new(&mut self.new_table.0).range(1..=200).suffix(" 줄"));
-                ui.label("×");
-                ui.add(egui::DragValue::new(&mut self.new_table.1).range(1..=60).suffix(" 칸"));
-                if ui.button("만들기").clicked() {
+                ui.spacing_mut().item_spacing.x = 4.0;
+                ui.add_sized([58.0, 26.0], egui::DragValue::new(&mut self.new_table.0).range(1..=200).suffix(" 줄"));
+                ui.label(egui::RichText::new("×").color(theme::TEXT_DIM));
+                ui.add_sized([58.0, 26.0], egui::DragValue::new(&mut self.new_table.1).range(1..=60).suffix(" 칸"));
+                let w = ui.available_width();
+                if ui.add_sized([w, 26.0], egui::Button::new(egui::RichText::new("만들기").color(Color32::WHITE)).fill(theme::ACCENT_DIM).stroke(Stroke::new(1.0, theme::ACCENT))).clicked() {
                     self.ed.insert_table(self.new_table.0, self.new_table.1);
                     self.after_edit();
                     ui.close();
                 }
             });
             ui.separator();
+            section_title(ui, "표 고치기");
             let inside = self.ed.in_table();
-            if !inside {
-                ui.label(egui::RichText::new("표 안을 누르면 줄·칸을 고칠 수 있습니다").color(theme::TEXT_DIM).small());
-            }
-            let mut act = |ui: &mut egui::Ui, label: &str, f: fn(&mut Editor)| {
-                if ui.add_enabled(inside, egui::Button::new(label).frame(false)).clicked() {
+            let mut act = |ui: &mut egui::Ui, label: &str, danger: bool, f: fn(&mut Editor)| {
+                let (r, resp) = ui.allocate_exact_size(egui::vec2((width - 4.0) / 2.0, 26.0), if inside { Sense::click() } else { Sense::hover() });
+                let p = ui.painter();
+                if inside && resp.hovered() {
+                    p.rect_filled(r, 4.0, if danger { Color32::from_rgb(92, 40, 44) } else { theme::HOVER });
+                }
+                let col = if !inside {
+                    Color32::from_rgb(92, 98, 108)
+                } else if danger {
+                    Color32::from_rgb(240, 130, 130)
+                } else {
+                    theme::TEXT
+                };
+                p.text(egui::pos2(r.left() + 8.0, r.center().y), egui::Align2::LEFT_CENTER, label, egui::FontId::proportional(12.5), col);
+                if inside && resp.clicked() {
                     f(&mut self.ed);
                     self.scroll_to_caret = true;
                     ui.close();
                 }
             };
-            ui.columns(2, |c| {
-                act(&mut c[0], "위에 줄 넣기", |e| e.add_row(false));
-                act(&mut c[0], "아래에 줄 넣기", |e| e.add_row(true));
-                act(&mut c[0], "줄 지우기", |e| e.delete_row());
-                act(&mut c[1], "왼쪽에 칸 넣기", |e| e.add_col(false));
-                act(&mut c[1], "오른쪽에 칸 넣기", |e| e.add_col(true));
-                act(&mut c[1], "칸 지우기", |e| e.delete_col());
-            });
-            act(ui, "표 지우기", |e| e.delete_table());
+            ui.spacing_mut().item_spacing = egui::vec2(4.0, 2.0);
+            for (l, r) in [
+                (("위에 줄 넣기", false, (|e| e.add_row(false)) as fn(&mut Editor)), ("왼쪽에 칸 넣기", false, (|e| e.add_col(false)) as fn(&mut Editor))),
+                (("아래에 줄 넣기", false, |e| e.add_row(true)), ("오른쪽에 칸 넣기", false, |e| e.add_col(true))),
+                (("줄 지우기", true, |e| e.delete_row()), ("칸 지우기", true, |e| e.delete_col())),
+            ] {
+                ui.horizontal(|ui| {
+                    act(ui, l.0, l.1, l.2);
+                    act(ui, r.0, r.1, r.2);
+                });
+            }
+            ui.horizontal(|ui| act(ui, "표 지우기", true, |e| e.delete_table()));
+            if !inside {
+                ui.add_space(2.0);
+                ui.label(egui::RichText::new("표 안을 누른 뒤 열면 고칠 수 있습니다").size(11.0).color(theme::TEXT_DIM));
+            }
         });
         if tool_button(ui, Icon::Picture, "그림", "그림 넣기 (png, jpg, bmp, gif)").clicked() {
             self.insert_picture();
         }
-        // The smaller three stacked, so the ribbon stays narrow.
-        let mut symbols = None;
-        let mut dates = None;
-        ui.vertical(|ui| {
-            ui.spacing_mut().item_spacing.y = 1.0;
-            if mini_button(ui, Icon::PageBreak, "쪽 나누기", "여기서 다음 쪽으로 넘기기 (Ctrl+Enter)").clicked() {
-                self.page_break();
-            }
-            symbols = Some(mini_button(ui, Icon::Symbol, "특수 문자", "기호, 원 숫자, 단위 넣기"));
-            dates = Some(mini_button(ui, Icon::Date, "날짜·시각", "오늘 날짜·지금 시각 넣기"));
-        });
-        let resp = symbols.unwrap();
+        if tool_button(ui, Icon::PageBreak, "쪽 나눔", "쪽 나누기: 여기서 다음 쪽으로 넘기기 (Ctrl+Enter)").clicked() {
+            self.page_break();
+        }
+        let resp = tool_button(ui, Icon::Symbol, "기호", "특수 문자: 기호, 원 숫자, 단위 넣기");
         egui::Popup::from_toggle_button_response(&resp).id(egui::Id::new("symbols")).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
             if let Some(t) = symbol_panel(ui, &mut self.symbol_tab, &mut self.recent_symbols) {
                 self.ed.insert(&t);
@@ -1186,7 +1208,7 @@ impl App {
                 self.doc_focus = true;
             }
         });
-        let resp = dates.unwrap();
+        let resp = tool_button(ui, Icon::Date, "날짜", "오늘 날짜·지금 시각 넣기");
         egui::Popup::from_toggle_button_response(&resp).id(egui::Id::new("dates")).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
             if let Some(t) = date_panel(ui) {
                 self.ed.insert(&t);
@@ -1581,6 +1603,7 @@ impl eframe::App for App {
                         self.ed.insert(" 그림 뒤");
                     }
                 }
+                Ok("table") => egui::Popup::open_id(&ctx, egui::Id::new("table-menu")),
                 Ok("symbols") => egui::Popup::open_id(&ctx, egui::Id::new("symbols")),
                 Ok("dates") => egui::Popup::open_id(&ctx, egui::Id::new("dates")),
                 Ok("colormore") => {
@@ -1779,7 +1802,9 @@ fn mini_button(ui: &mut egui::Ui, icon: Icon, label: &str, tip: &str) -> egui::R
 }
 
 fn tool_button(ui: &mut egui::Ui, icon: Icon, label: &str, tip: &str) -> egui::Response {
-    let (rect, resp) = ui.allocate_exact_size(egui::vec2(52.0, 56.0), Sense::click());
+    // As wide as its name needs, never narrower than 46, so short names sit closer.
+    let text_w = ui.fonts_mut(|f| f.layout_no_wrap(label.to_string(), egui::FontId::proportional(11.5), Color32::WHITE).size().x);
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2((text_w + 14.0).max(46.0).round(), 56.0), Sense::click());
     let p = ui.painter();
     if resp.is_pointer_button_down_on() {
         p.rect_filled(rect, 6.0, theme::ACCENT_DIM);

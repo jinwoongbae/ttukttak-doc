@@ -164,8 +164,12 @@ pub fn paint(p: &Painter, r: Rect, icon: Icon, color: Color32, accent: Color32) 
             }
         }
         Icon::Symbol => {
-            p.text(at(12.0, 12.5), eframe::egui::Align2::CENTER_CENTER, "※", eframe::egui::FontId::proportional(17.0 * s), color);
-            p.circle_filled(at(19.5, 4.5), 1.6 * s, accent);
+            // ※ drawn with the same pen as the other icons, its dots in the accent colour.
+            line(at(6.5, 6.5), at(17.5, 17.5), st);
+            line(at(17.5, 6.5), at(6.5, 17.5), st);
+            for (x, y) in [(12.0, 4.0), (12.0, 20.0), (4.0, 12.0), (20.0, 12.0)] {
+                p.circle_filled(at(x, y), 1.7 * s, accent);
+            }
         }
         Icon::Date => {
             let r = Rect::from_min_max(at(3.5, 5.0), at(20.5, 20.0));
