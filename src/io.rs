@@ -8,7 +8,7 @@ pub fn open(path: &Path) -> Result<Document, String> {
     let bytes = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
     let mut doc = match sniff(&bytes).or_else(|| Format::from_path(path)) {
         Some(Format::Hwpx) => crate::hwpx::read(&bytes)?,
-        Some(Format::Hwp) => return Err("hwp 파일은 아직 열 수 없습니다".into()),
+        Some(Format::Hwp) => crate::hwp::read(&bytes)?,
         Some(Format::Docx) => return Err("docx 파일은 아직 열 수 없습니다".into()),
         None => return Err("지원하지 않는 파일입니다 (hwp, hwpx, docx)".into()),
     };

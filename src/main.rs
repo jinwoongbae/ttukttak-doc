@@ -3,6 +3,7 @@
 mod app;
 mod editor;
 mod fonts;
+mod hwp;
 mod hwpx;
 mod hwpx_write;
 mod io;
