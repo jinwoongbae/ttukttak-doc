@@ -19,9 +19,22 @@ const GAP: f32 = 16.0;
 const PT: f32 = 96.0 / 72.0;
 
 enum Pending {
+    /// Closing the window (asks for each tab with unsaved edits in turn).
     Close,
-    New,
-    Open(Option<PathBuf>),
+    /// Closing the tab with this id.
+    CloseTab(u64),
+}
+
+/// A document in a tab that is not the active one. The active document's
+/// state lives in `App`'s own fields and is swapped in and out.
+struct DocTab {
+    ed: Editor,
+    layout: Layout,
+    laid: (u64, String),
+    textures: Vec<Option<PageTex>>,
+    status: String,
+    goal_x: Option<f32>,
+    uid: u64,
 }
 
 struct PageTex {
@@ -69,6 +82,12 @@ pub struct App {
     new_table: (usize, usize),
     /// The document had the keyboard; toolbar clicks give it back.
     doc_focus: bool,
+    /// All tabs; the active one (`cur`) is `None` here, its state is in the fields above.
+    tabs: Vec<Option<DocTab>>,
+    cur: usize,
+    /// The active document's tab id (keeps each tab's scroll position apart).
+    uid: u64,
+    next_uid: u64,
 }
 
 impl App {
@@ -122,6 +141,10 @@ impl App {
             focus_find: false,
             new_table: (3, 3),
             doc_focus: false,
+            tabs: vec![None],
+            cur: 0,
+            uid: 1,
+            next_uid: 2,
         };
         app.relayout();
         app
@@ -145,47 +168,150 @@ impl App {
         }
     }
 
-    /// Runs `act` now, or first asks to save when there are unsaved edits.
-    fn ask(&mut self, act: Pending) {
-        if self.ed.dirty {
-            self.pending = Some(act);
-            self.confirm_close = true;
-        } else {
-            self.run(act, None);
-        }
-    }
-
     fn run(&mut self, act: Pending, ctx: Option<&egui::Context>) {
         match act {
             Pending::Close => {
-                self.allow_close = true;
-                if let Some(ctx) = ctx {
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                // Next tab with unsaved edits, if any: show it and ask again.
+                if let Some(i) = self.first_dirty() {
+                    self.switch_to(i);
+                    self.pending = Some(Pending::Close);
+                    self.confirm_close = true;
+                } else {
+                    self.allow_close = true;
+                    if let Some(ctx) = ctx {
+                        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                    }
                 }
             }
-            Pending::New => self.new_doc_now(),
-            Pending::Open(None) => self.open_dialog_now(),
-            Pending::Open(Some(p)) => self.open(p),
+            Pending::CloseTab(uid) => {
+                if self.uid == uid {
+                    self.close_now();
+                }
+            }
+        }
+    }
+
+    fn first_dirty(&self) -> Option<usize> {
+        if self.ed.dirty {
+            return Some(self.cur);
+        }
+        self.tabs.iter().position(|t| t.as_ref().is_some_and(|t| t.ed.dirty))
+    }
+
+    /// Takes the active document out of the fields (its preedit committed).
+    fn stash(&mut self) -> DocTab {
+        self.commit_preedit();
+        DocTab {
+            ed: std::mem::replace(&mut self.ed, Editor::new(Document::blank())),
+            layout: std::mem::take(&mut self.layout),
+            laid: std::mem::take(&mut self.laid),
+            textures: std::mem::take(&mut self.textures),
+            status: std::mem::take(&mut self.status),
+            goal_x: self.goal_x.take(),
+            uid: self.uid,
+        }
+    }
+
+    fn unstash(&mut self, t: DocTab) {
+        self.ed = t.ed;
+        self.layout = t.layout;
+        self.laid = t.laid;
+        self.textures = t.textures;
+        self.status = t.status;
+        self.goal_x = t.goal_x;
+        self.uid = t.uid;
+        self.page_rects.clear();
+        self.dragging = false;
+        self.want_focus = true;
+        self.relayout();
+    }
+
+    fn switch_to(&mut self, i: usize) {
+        if i == self.cur || i >= self.tabs.len() {
+            return;
+        }
+        let t = self.stash();
+        self.tabs[self.cur] = Some(t);
+        let Some(next) = self.tabs[i].take() else { return };
+        self.cur = i;
+        self.unstash(next);
+    }
+
+    /// A new tab right of the active one, showing `doc`.
+    fn new_tab(&mut self, doc: Document, status: String) {
+        let t = self.stash();
+        self.tabs[self.cur] = Some(t);
+        self.tabs.insert(self.cur + 1, None);
+        self.cur += 1;
+        self.ed = Editor::new(doc);
+        self.status = status;
+        self.uid = self.next_uid;
+        self.next_uid += 1;
+        self.reset_view();
+    }
+
+    fn tab_name(ed: &Editor) -> String {
+        ed.doc.path.as_ref().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "새 문서".into())
+    }
+
+    /// Closes the active tab, asking first when it has unsaved edits.
+    fn close_tab(&mut self, i: usize) {
+        self.switch_to(i);
+        if self.ed.dirty {
+            self.pending = Some(Pending::CloseTab(self.uid));
+            self.confirm_close = true;
+        } else {
+            self.close_now();
+        }
+    }
+
+    fn close_now(&mut self) {
+        self.preedit.clear();
+        if self.tabs.len() == 1 {
+            // The last tab becomes an empty document instead.
+            self.ed = Editor::new(Document::blank());
+            self.status.clear();
+            self.uid = self.next_uid;
+            self.next_uid += 1;
+            self.reset_view();
+            return;
+        }
+        self.tabs.remove(self.cur);
+        self.cur = self.cur.min(self.tabs.len() - 1);
+        if let Some(t) = self.tabs[self.cur].take() {
+            self.unstash(t);
         }
     }
 
     fn open_dialog(&mut self) {
-        self.ask(Pending::Open(None));
-    }
-
-    fn open_dialog_now(&mut self) {
-        if let Some(p) = rfd::FileDialog::new().add_filter("문서", &["hwp", "hwpx", "docx"]).add_filter("모든 파일", &["*"]).pick_file() {
-            self.open(p);
+        if let Some(files) = rfd::FileDialog::new().add_filter("문서", &["hwp", "hwpx", "docx"]).add_filter("모든 파일", &["*"]).pick_files() {
+            for p in files {
+                self.open(p);
+            }
         }
     }
 
+    /// Opens `p` in a new tab (or the active one when that is an untouched new
+    /// document); a file already open just brings its tab forward.
     fn open(&mut self, p: PathBuf) {
+        let same = |a: &std::path::Path| std::fs::canonicalize(a).ok() == std::fs::canonicalize(&p).ok();
+        if self.ed.doc.path.as_deref().is_some_and(same) {
+            return;
+        }
+        if let Some(i) = self.tabs.iter().position(|t| t.as_ref().is_some_and(|t| t.ed.doc.path.as_deref().is_some_and(same))) {
+            self.switch_to(i);
+            return;
+        }
         match crate::io::open(&p) {
             Ok(d) => {
-                self.status = skipped_message(&d);
-                self.ed = Editor::new(d);
-                self.renderer = Renderer::default();
-                self.reset_view();
+                let status = skipped_message(&d);
+                if self.ed.doc.path.is_none() && !self.ed.dirty {
+                    self.ed = Editor::new(d);
+                    self.status = status;
+                    self.reset_view();
+                } else {
+                    self.new_tab(d, status);
+                }
             }
             Err(e) => self.status = e,
         }
@@ -399,6 +525,17 @@ impl App {
                 self.ed.delete();
                 self.after_edit();
             }
+            Key::Tab if m.ctrl => {
+                // Ctrl+Tab / Ctrl+Shift+Tab: next / previous tab.
+                let n = self.tabs.len();
+                let i = if sh { (self.cur + n - 1) % n } else { (self.cur + 1) % n };
+                self.switch_to(i);
+                moved = false;
+            }
+            Key::W if cmd => {
+                self.close_tab(self.cur);
+                moved = false;
+            }
             Key::Tab => {
                 self.ed.insert("\t");
                 self.after_edit();
@@ -461,13 +598,77 @@ impl App {
     }
 
     fn new_doc(&mut self) {
-        self.ask(Pending::New);
+        self.new_tab(Document::blank(), String::new());
     }
 
-    fn new_doc_now(&mut self) {
-        self.ed = Editor::new(Document::blank());
-        self.status.clear();
-        self.reset_view();
+    /// The row of document tabs.
+    fn tab_bar(&mut self, ui: &mut egui::Ui) {
+        let mut switch = None;
+        let mut close = None;
+        egui::ScrollArea::horizontal().scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden).show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 2.0;
+                ui.add_space(6.0);
+                for i in 0..self.tabs.len() {
+                    let (name, dirty, path) = match &self.tabs[i] {
+                        Some(t) => (Self::tab_name(&t.ed), t.ed.dirty, t.ed.doc.path.clone()),
+                        None => (Self::tab_name(&self.ed), self.ed.dirty, self.ed.doc.path.clone()),
+                    };
+                    let active = i == self.cur;
+                    let font = egui::FontId::proportional(12.5);
+                    let galley = ui.painter().layout_no_wrap(name.clone(), font, Color32::WHITE);
+                    let w = (galley.size().x + 46.0).clamp(110.0, 240.0);
+                    let (rect, resp) = ui.allocate_exact_size(egui::vec2(w, 30.0), Sense::click());
+                    let x_rect = Rect::from_center_size(egui::pos2(rect.right() - 16.0, rect.center().y), egui::vec2(18.0, 18.0));
+                    let x_resp = ui.interact(x_rect, ui.scope_id().with(("tab-x", i)), Sense::click());
+                    let p = ui.painter();
+                    if active {
+                        p.rect_filled(rect, egui::CornerRadius { nw: 7, ne: 7, sw: 0, se: 0 }, theme::DESK);
+                        p.hline(rect.x_range().shrink(6.0), rect.top() + 0.5, Stroke::new(2.0, theme::ACCENT));
+                    } else if resp.hovered() {
+                        p.rect_filled(rect, egui::CornerRadius { nw: 7, ne: 7, sw: 0, se: 0 }, theme::HOVER);
+                    }
+                    let text_col = if active { Color32::WHITE } else if resp.hovered() { theme::TEXT } else { theme::TEXT_DIM };
+                    let text_rect = Rect::from_min_max(egui::pos2(rect.left() + 12.0, rect.top()), egui::pos2(rect.right() - 30.0, rect.bottom()));
+                    p.with_clip_rect(text_rect).galley(egui::pos2(text_rect.left(), rect.center().y - galley.size().y / 2.0), galley, text_col);
+                    // Close button; a dot instead while unsaved and not pointed at.
+                    let show_x = x_resp.hovered() || resp.hovered() || (active && !dirty);
+                    if dirty && !x_resp.hovered() && !resp.hovered() {
+                        p.circle_filled(x_rect.center(), 3.5, theme::ACCENT);
+                    } else if show_x {
+                        if x_resp.hovered() {
+                            p.rect_filled(x_rect, 4.0, Color32::from_rgb(80, 86, 96));
+                        }
+                        let c = x_rect.center();
+                        let k = Stroke::new(1.3, if x_resp.hovered() { Color32::WHITE } else { theme::TEXT_DIM });
+                        p.line_segment([c - egui::vec2(4.0, 4.0), c + egui::vec2(4.0, 4.0)], k);
+                        p.line_segment([c + egui::vec2(-4.0, 4.0), c + egui::vec2(4.0, -4.0)], k);
+                    }
+                    if x_resp.clicked() || resp.middle_clicked() {
+                        close = Some(i);
+                    } else if resp.clicked() {
+                        switch = Some(i);
+                    }
+                    let tip = path.map(|p| p.display().to_string()).unwrap_or_else(|| "저장하지 않은 새 문서".into());
+                    resp.on_hover_text(if dirty { format!("{tip}\n(고친 내용 저장 안 함)") } else { tip });
+                    x_resp.on_hover_text("닫기 (Ctrl+W)");
+                }
+                // New tab.
+                let (r, resp) = ui.allocate_exact_size(egui::vec2(28.0, 28.0), Sense::click());
+                if resp.hovered() {
+                    ui.painter().rect_filled(r, 6.0, theme::HOVER);
+                }
+                icons::paint(ui.painter(), r.shrink(7.0), Icon::Plus, if resp.hovered() { Color32::WHITE } else { theme::TEXT_DIM }, theme::ACCENT);
+                if resp.on_hover_text("새 문서 (Ctrl+N)").clicked() {
+                    self.new_doc();
+                }
+            });
+        });
+        if let Some(i) = close {
+            self.close_tab(i);
+        } else if let Some(i) = switch {
+            self.switch_to(i);
+        }
     }
 
     /// A fresh document: top of page 1, keyboard on it, nothing half-typed.
@@ -797,7 +998,7 @@ impl App {
         let max_w = self.layout.pages.iter().map(|p| p.width * s).fold(0.0, f32::max) + 2.0 * GAP;
         let id = egui::Id::new("document");
         let caret_rect = self.caret_screen();
-        let mut scroll = egui::ScrollArea::both().auto_shrink([false, false]);
+        let mut scroll = egui::ScrollArea::both().id_salt(("pages", self.uid)).auto_shrink([false, false]);
         if self.scroll_to_caret {
             // Done below with scroll_to_rect, once page rects are known.
             scroll = scroll.animated(false);
@@ -1028,11 +1229,12 @@ impl eframe::App for App {
         let ctx = ui.ctx().clone();
         // Files dropped on the window.
         let dropped: Vec<PathBuf> = ctx.input(|i| i.raw.dropped_files.iter().map(|f| f.path().to_path_buf()).filter(|p| !p.as_os_str().is_empty()).collect());
-        if let Some(p) = dropped.into_iter().next() {
-            self.ask(Pending::Open(Some(p)));
+        for p in dropped {
+            self.open(p);
         }
-        if ctx.input(|i| i.viewport().close_requested()) && self.ed.dirty && !self.allow_close {
+        if ctx.input(|i| i.viewport().close_requested()) && !self.allow_close && !self.confirm_close && let Some(i) = self.first_dirty() {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            self.switch_to(i);
             self.pending = Some(Pending::Close);
             self.confirm_close = true;
         }
@@ -1050,6 +1252,14 @@ impl eframe::App for App {
             match std::env::var("TTDOC_SHOW").as_deref() {
                 Ok("fontwin") => self.picker.open_window(),
                 Ok("fontmenu") => egui::Popup::open_id(&ctx, egui::Id::new("font-menu")),
+                Ok("tabs") => {
+                    for p in std::env::var("TTDOC_OPEN2").unwrap_or_default().split(';').filter(|p| !p.is_empty()) {
+                        self.open(PathBuf::from(p));
+                    }
+                    self.new_doc();
+                    self.ed.insert("새 탭");
+                    self.switch_to(1);
+                }
                 _ => {}
             }
         }
@@ -1089,6 +1299,7 @@ impl eframe::App for App {
             self.toolbar(ui);
             ui.add_space(2.0);
         });
+        egui::Panel::top("tabs").frame(egui::Frame::new().fill(theme::PANEL_DARK).inner_margin(egui::Margin { left: 0, right: 0, top: 5, bottom: 0 })).show(ui, |ui| self.tab_bar(ui));
         // File shortcuts work wherever the focus is.
         if !ctx.memory(|m| m.has_focus(egui::Id::new("document"))) {
             let cmd = egui::Modifiers::COMMAND;
@@ -1100,6 +1311,12 @@ impl eframe::App for App {
             }
             if ctx.input_mut(|i| i.consume_key(cmd, Key::O)) {
                 self.open_dialog();
+            }
+            if ctx.input_mut(|i| i.consume_key(cmd, Key::N)) {
+                self.new_doc();
+            }
+            if ctx.input_mut(|i| i.consume_key(cmd, Key::W)) {
+                self.close_tab(self.cur);
             }
             if ctx.input_mut(|i| i.consume_key(cmd, Key::P)) {
                 self.export_pdf(true);
@@ -1135,11 +1352,7 @@ impl eframe::App for App {
         self.relayout();
 
         if self.confirm_close {
-            let what = match self.pending {
-                Some(Pending::Close) | None => "닫기 전에 저장할까요?",
-                Some(Pending::New) => "새 문서를 열기 전에 저장할까요?",
-                Some(Pending::Open(_)) => "다른 문서를 열기 전에 저장할까요?",
-            };
+            let what = format!("'{}'을(를) 닫기 전에 저장할까요?", Self::tab_name(&self.ed));
             let mut answer = None;
             egui::Modal::new(egui::Id::new("close")).show(&ctx, |ui| {
                 ui.set_width(320.0);
