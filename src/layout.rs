@@ -122,6 +122,11 @@ impl Layout {
         found
     }
 
+    /// Like `caret`, plus the line's baseline.
+    pub fn caret_baseline(&self, path: &ParaPath, offset: usize) -> Option<f32> {
+        self.line_index(path, offset).map(|i| self.lines[i].baseline)
+    }
+
     pub fn line_index(&self, path: &ParaPath, offset: usize) -> Option<usize> {
         let mut found = None;
         for (i, l) in self.lines.iter().enumerate() {

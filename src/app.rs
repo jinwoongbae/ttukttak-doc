@@ -190,10 +190,22 @@ impl App {
     }
 
     fn caret_screen(&self) -> Option<Rect> {
-        let (page, x, y, h) = self.layout.caret(&self.ed.caret.path, self.ed.caret.off + self.preedit.chars().count())?;
+        let off = self.ed.caret.off + self.preedit.chars().count();
+        let (page, x, y, h) = self.layout.caret(&self.ed.caret.path, off)?;
         let r = self.page_rects.get(page)?;
         let s = self.scale();
-        Some(Rect::from_min_size(r.min + Vec2::new(x * s, y * s), Vec2::new(1.5, h * s)))
+        // As tall as the letters there, not the whole line: line spacing and
+        // tall things elsewhere on the line would make it huge.
+        let cs = &self.ed.doc.char_styles[self.ed.style_here().min(self.ed.doc.char_styles.len() - 1)];
+        let size = cs.size * if cs.vert != 0 { 0.7 } else { 1.0 };
+        let (top, height) = match self.layout.caret_baseline(&self.ed.caret.path, off) {
+            Some(base) => {
+                let top = (base - size * 0.92).max(y);
+                (top, (base + size * 0.24).min(y + h) - top)
+            }
+            None => (y, h),
+        };
+        Some(Rect::from_min_size(r.min + Vec2::new(x * s, top * s), Vec2::new(1.5, height.max(1.0) * s)))
     }
 
     fn vertical(&mut self, dir: i32, extend: bool) {
@@ -757,7 +769,7 @@ impl App {
             let focused = resp.has_focus();
             if let Some(cr) = self.caret_screen() {
                 let on = (self.blink.elapsed().as_millis() / 530) % 2 == 0;
-                if focused && (on || !self.preedit.is_empty()) {
+                if (focused && (on || !self.preedit.is_empty())) || self.capture.is_some() {
                     painter.line_segment([cr.center_top(), cr.center_bottom()], Stroke::new(1.5, Color32::BLACK));
                 }
                 if focused {
