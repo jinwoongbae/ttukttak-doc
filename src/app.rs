@@ -46,6 +46,9 @@ pub struct App {
     /// `--type`: text typed in at the start (for checking).
     pub script: Option<String>,
     frames: u32,
+    /// The find bar: shown, query, replacement.
+    find: Option<(String, String)>,
+    focus_find: bool,
 }
 
 impl App {
@@ -89,6 +92,8 @@ impl App {
             capture: None,
             script: None,
             frames: 0,
+            find: None,
+            focus_find: false,
         };
         app.relayout();
         app
@@ -333,6 +338,13 @@ impl App {
             Key::U if cmd => self.toggle(|s| &mut s.underline),
             Key::S if cmd => self.save(sh),
             Key::P if cmd => self.export_pdf(true),
+            Key::F | Key::H if cmd => {
+                let sel = self.ed.selected_text();
+                let q = if sel.is_empty() || sel.contains('\n') { self.find.as_ref().map(|f| f.0.clone()).unwrap_or_default() } else { sel };
+                let r = self.find.as_ref().map(|f| f.1.clone()).unwrap_or_default();
+                self.find = Some((q, r));
+                self.focus_find = true;
+            }
             Key::O if cmd => self.open_dialog(),
             Key::N if cmd => self.new_doc(),
             Key::Plus | Key::Equals if cmd => self.zoom = (self.zoom * 1.1).min(5.0),
@@ -588,6 +600,49 @@ impl App {
         let _ = caret_rect;
     }
 
+    fn find_bar(&mut self, ui: &mut egui::Ui) {
+        let Some((mut q, mut r)) = self.find.clone() else { return };
+        let mut close = false;
+        ui.horizontal(|ui| {
+            ui.label("찾기");
+            let qe = ui.add(egui::TextEdit::singleline(&mut q).desired_width(180.0));
+            if self.focus_find {
+                qe.request_focus();
+                self.focus_find = false;
+            }
+            let enter = qe.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+            if ui.button("다음 찾기").clicked() || enter {
+                if !self.ed.find_next(&q) {
+                    self.status = format!("'{q}'을(를) 찾지 못했습니다");
+                } else {
+                    self.status.clear();
+                    self.scroll_to_caret = true;
+                }
+                if enter {
+                    qe.request_focus();
+                }
+            }
+            ui.separator();
+            ui.label("바꾸기");
+            ui.add(egui::TextEdit::singleline(&mut r).desired_width(180.0));
+            if ui.button("바꾸기").clicked() {
+                self.ed.replace_next(&q, &r);
+                self.scroll_to_caret = true;
+            }
+            if ui.button("모두 바꾸기").clicked() {
+                let n = self.ed.replace_all(&q, &r);
+                self.status = format!("{n}곳을 바꿨습니다");
+            }
+            if ui.button("닫기").clicked() || ui.input(|i| i.key_pressed(Key::Escape)) {
+                close = true;
+            }
+        });
+        self.find = if close { None } else { Some((q, r)) };
+        if close {
+            ui.memory_mut(|m| m.request_focus(egui::Id::new("document")));
+        }
+    }
+
     fn select_word(&mut self) {
         let Some(p) = self.ed.doc.para(&self.ed.caret.path) else { return };
         let chars: Vec<char> = p.plain_text().chars().collect();
@@ -696,6 +751,25 @@ impl eframe::App for App {
             self.toolbar(ui);
             ui.add_space(3.0);
         });
+        // File shortcuts work wherever the focus is.
+        if !ctx.memory(|m| m.has_focus(egui::Id::new("document"))) {
+            let cmd = egui::Modifiers::COMMAND;
+            let shift_cmd = egui::Modifiers::COMMAND | egui::Modifiers::SHIFT;
+            if ctx.input_mut(|i| i.consume_key(shift_cmd, Key::S)) {
+                self.save(true);
+            } else if ctx.input_mut(|i| i.consume_key(cmd, Key::S)) {
+                self.save(false);
+            }
+            if ctx.input_mut(|i| i.consume_key(cmd, Key::O)) {
+                self.open_dialog();
+            }
+            if ctx.input_mut(|i| i.consume_key(cmd, Key::P)) {
+                self.export_pdf(true);
+            }
+        }
+        if self.find.is_some() {
+            egui::Panel::top("find").show(ui, |ui| self.find_bar(ui));
+        }
         egui::Panel::bottom("status").show(ui, |ui| {
             ui.horizontal(|ui| {
                 let page = self.layout.caret(&self.ed.caret.path, self.ed.caret.off).map(|c| c.0 + 1).unwrap_or(1);

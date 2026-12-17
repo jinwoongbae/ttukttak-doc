@@ -491,6 +491,75 @@ impl Editor {
         self.changed();
     }
 
+    /// Selects the next occurrence of `q` after the caret (wrapping around).
+    pub fn find_next(&mut self, q: &str) -> bool {
+        if q.is_empty() {
+            return false;
+        }
+        let q: Vec<char> = q.to_lowercase().chars().collect();
+        self.refresh_order();
+        let n = self.order.len();
+        let start = self.index_of(&self.caret.path.clone());
+        let from_off = self.caret.off;
+        for k in 0..=n {
+            let i = (start + k) % n.max(1);
+            let path = self.order[i].clone();
+            let Some(p) = self.doc.para(&path) else { continue };
+            let text: Vec<char> = p.plain_text().to_lowercase().chars().collect();
+            let begin = if k == 0 { from_off } else { 0 };
+            let end_limit = if k == n { from_off } else { text.len() };
+            if let Some(pos) = find_chars(&text, &q, begin, end_limit) {
+                self.anchor = Some(Pos { path: path.clone(), off: pos });
+                self.caret = Pos { path, off: pos + q.len() };
+                self.typing = false;
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Replaces the selection if it is `q`, then finds the next one.
+    pub fn replace_next(&mut self, q: &str, with: &str) -> bool {
+        if !q.is_empty() && self.selected_text().to_lowercase() == q.to_lowercase() {
+            self.insert(with);
+        }
+        self.find_next(q)
+    }
+
+    /// Replaces every occurrence; returns how many.
+    pub fn replace_all(&mut self, q: &str, with: &str) -> usize {
+        if q.is_empty() {
+            return 0;
+        }
+        let ql: Vec<char> = q.to_lowercase().chars().collect();
+        self.begin(false);
+        self.refresh_order();
+        let mut count = 0;
+        for path in self.order.clone() {
+            loop {
+                let Some(p) = self.doc.para(&path) else { break };
+                let text: Vec<char> = p.plain_text().to_lowercase().chars().collect();
+                let Some(pos) = find_chars(&text, &ql, 0, text.len()) else { break };
+                let cs = p.style_at(pos + 1).unwrap_or(0);
+                let p = self.doc.para_mut(&path).unwrap();
+                p.delete(pos, pos + ql.len());
+                p.insert_text(pos, with, cs);
+                count += 1;
+                if with.to_lowercase().contains(&q.to_lowercase()) || count > 100_000 {
+                    break;
+                }
+            }
+        }
+        if count > 0 {
+            self.anchor = None;
+            self.changed();
+            self.clamp();
+        } else {
+            self.undo.pop();
+        }
+        count
+    }
+
     /// Marks the document as saved.
     pub fn saved(&mut self) {
         self.dirty = false;
@@ -509,6 +578,12 @@ impl Editor {
         }
         d
     }
+}
+
+/// The first match of `q` in `text` starting at `from`, starting before `until`.
+fn find_chars(text: &[char], q: &[char], from: usize, until: usize) -> Option<usize> {
+    let last = text.len().checked_sub(q.len())?;
+    (from..=last).find(|&i| (i < until || until >= text.len()) && text[i..i + q.len()] == *q)
 }
 
 #[cfg(test)]
@@ -559,6 +634,25 @@ mod tests {
         assert!(p.runs.iter().all(|r| e.doc.char_styles[r.cs].bold));
         e.restyle_paras(&|p| p.align = Align::Center);
         assert_eq!(e.doc.para_styles[e.doc.para(&ParaPath(vec![0, 0])).unwrap().ps].align, Align::Center);
+    }
+
+    #[test]
+    fn find_and_replace() {
+        let mut e = ed("사과 배 사과\n포도 사과");
+        e.caret = Pos { path: ParaPath(vec![0, 0]), off: 0 };
+        assert!(e.find_next("사과"));
+        assert_eq!(e.selection().unwrap().0.off, 0);
+        assert!(e.find_next("사과"));
+        assert_eq!(e.selection().unwrap().0.off, 5);
+        assert!(e.find_next("사과"));
+        assert_eq!(e.caret.path, ParaPath(vec![0, 1]));
+        assert!(e.find_next("사과"));
+        assert_eq!((e.caret.path.clone(), e.selection().unwrap().0.off), (ParaPath(vec![0, 0]), 0));
+        assert_eq!(e.replace_all("사과", "감"), 3);
+        assert_eq!(text(&e), "감 배 감\n포도 감\n");
+        e.undo();
+        assert_eq!(text(&e), "사과 배 사과\n포도 사과\n");
+        assert!(!e.find_next("없음"));
     }
 
     #[test]
