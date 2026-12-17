@@ -819,10 +819,7 @@ impl App {
                 };
                 p.rect_filled(r, 8.0, fill);
                 p.rect_stroke(r, 8.0, Stroke::new(1.0, line), egui::StrokeKind::Inside);
-                let c = r.center();
-                let k = Stroke::new(1.6, plus);
-                p.line_segment([c - egui::vec2(0.0, 5.5), c + egui::vec2(0.0, 5.5)], k);
-                p.line_segment([c - egui::vec2(5.5, 0.0), c + egui::vec2(5.5, 0.0)], k);
+                icons::plus(p, r.center(), 6.0, 2.0, plus);
                 if resp.on_hover_text("새 문서 (Ctrl+N)").clicked() {
                     self.new_doc();
                 }
@@ -1887,10 +1884,7 @@ fn color_button(ui: &mut egui::Ui, kind: Ink, pen: &mut Option<Color>, recent: &
                             let p = ui.painter();
                             let hot = resp.hovered();
                             p.rect_stroke(r, 3.0, Stroke::new(1.0, if hot { theme::ACCENT } else { theme::TEXT_DIM }), egui::StrokeKind::Inside);
-                            let c = r.center();
-                            let st = Stroke::new(1.4, if hot { theme::ACCENT } else { theme::TEXT_DIM });
-                            p.line_segment([c - egui::vec2(4.0, 0.0), c + egui::vec2(4.0, 0.0)], st);
-                            p.line_segment([c - egui::vec2(0.0, 4.0), c + egui::vec2(0.0, 4.0)], st);
+                            icons::plus(p, r.center(), 4.5, 1.5, if hot { theme::ACCENT } else { theme::TEXT_DIM });
                             let tip = match keep {
                                 Some(c) => format!("지금 색(#{:02X}{:02X}{:02X})을 내 색에 넣기", c.0, c.1, c.2),
                                 None => "넣을 색이 없습니다".into(),

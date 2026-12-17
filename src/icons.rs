@@ -122,7 +122,7 @@ pub fn paint(p: &Painter, r: Rect, icon: Icon, color: Color32, accent: Color32) 
             // A "가" sits above the colour bar painted by the caller.
             p.text(at(12.0, 10.0), eframe::egui::Align2::CENTER_CENTER, "가", eframe::egui::FontId::proportional(14.0 * s), color);
         }
-        Icon::Minus => line(at(6.0, 12.0), at(18.0, 12.0), st),
+        Icon::Minus => minus(p, r.center(), 6.0 * s, 1.6 * s.max(0.75), color),
         Icon::IndentLess | Icon::IndentMore => {
             // Text lines, the middle ones pushed in, and an arrow showing the way.
             line(at(2.0, 3.5), at(22.0, 3.5), st);
@@ -142,10 +142,39 @@ pub fn paint(p: &Painter, r: Rect, icon: Icon, color: Color32, accent: Color32) 
                 tri((2.0, 12.0), -1.0);
             }
         }
-        Icon::Plus => {
-            line(at(12.0, 6.0), at(12.0, 18.0), st);
-            line(at(6.0, 12.0), at(18.0, 12.0), st);
-        }
+        Icon::Plus => plus(p, r.center(), 6.0 * s, 1.6 * s.max(0.75), color),
     }
     let _ = pos2;
+}
+
+/// Snaps a bar of `thick` points to whole screen pixels: returns the pixel
+/// count and where the bar's centre must sit so its edges fall on pixel lines.
+fn snap(p: &Painter, centre: f32, thick: f32) -> (f32, f32) {
+    let ppp = p.pixels_per_point();
+    let px = (thick * ppp).round().max(1.0);
+    let c = centre * ppp;
+    // Odd widths centre on a pixel's middle, even ones on a pixel edge.
+    let c = if px as i32 % 2 == 1 { c.floor() + 0.5 } else { c.round() };
+    (px / ppp, c / ppp)
+}
+
+/// A crisp "+": two filled bars on whole pixels, arms of equal length.
+pub fn plus(p: &Painter, centre: Pos2, arm: f32, thick: f32, color: Color32) {
+    let (t, cx) = snap(p, centre.x, thick);
+    let (_, cy) = snap(p, centre.y, thick);
+    let ppp = p.pixels_per_point();
+    // Arm measured from the bar's edge, a whole number of pixels.
+    let a = ((arm - t / 2.0) * ppp).round().max(1.0) / ppp + t / 2.0;
+    p.rect_filled(Rect::from_center_size(pos2(cx, cy), vec2(2.0 * a, t)), 0.0, color);
+    p.rect_filled(Rect::from_center_size(pos2(cx, cy - (a + t / 2.0) / 2.0), vec2(t, a - t / 2.0)), 0.0, color);
+    p.rect_filled(Rect::from_center_size(pos2(cx, cy + (a + t / 2.0) / 2.0), vec2(t, a - t / 2.0)), 0.0, color);
+}
+
+/// The matching crisp "−".
+pub fn minus(p: &Painter, centre: Pos2, arm: f32, thick: f32, color: Color32) {
+    let (t, cx) = snap(p, centre.x, thick);
+    let (_, cy) = snap(p, centre.y, thick);
+    let ppp = p.pixels_per_point();
+    let a = ((arm - t / 2.0) * ppp).round().max(1.0) / ppp + t / 2.0;
+    p.rect_filled(Rect::from_center_size(pos2(cx, cy), vec2(2.0 * a, t)), 0.0, color);
 }
