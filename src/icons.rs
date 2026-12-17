@@ -122,7 +122,7 @@ pub fn paint(p: &Painter, r: Rect, icon: Icon, color: Color32, accent: Color32) 
             // A "가" sits above the colour bar painted by the caller.
             p.text(at(12.0, 10.0), eframe::egui::Align2::CENTER_CENTER, "가", eframe::egui::FontId::proportional(14.0 * s), color);
         }
-        Icon::Minus => minus(p, r.center(), 6.0 * s, 1.6 * s.max(0.75), color),
+        Icon::Minus => minus(p, r.center(), (6.0 * s).max(5.0), 2.0, color),
         Icon::IndentLess | Icon::IndentMore => {
             // Text lines, the middle ones pushed in, and an arrow showing the way.
             line(at(2.0, 3.5), at(22.0, 3.5), st);
@@ -142,7 +142,7 @@ pub fn paint(p: &Painter, r: Rect, icon: Icon, color: Color32, accent: Color32) 
                 tri((2.0, 12.0), -1.0);
             }
         }
-        Icon::Plus => plus(p, r.center(), 6.0 * s, 1.6 * s.max(0.75), color),
+        Icon::Plus => plus(p, r.center(), (6.0 * s).max(5.0), 2.0, color),
     }
     let _ = pos2;
 }

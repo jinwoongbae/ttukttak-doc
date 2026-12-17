@@ -1741,15 +1741,19 @@ fn color_button(ui: &mut egui::Ui, kind: Ink, pen: &mut Option<Color>, recent: &
         p.rect_filled(arrow, egui::CornerRadius { nw: 0, sw: 0, ne: 4, se: 4 }, Color32::from_rgb(64, 70, 80));
     }
     let pen_col = pen.map(|c| Color32::from_rgb(c.0, c.1, c.2));
+    // Both buttons share one 18-wide footprint: the letter at the same size
+    // and height, the colour under it (a bar) or around it (the marker).
+    let mid = main.center() + egui::vec2(1.0, 0.0);
+    let letter_y = mid.y - 1.5;
+    let font = egui::FontId::proportional(13.0);
     match kind {
         Ink::Text => {
-            p.text(main.center() - egui::vec2(0.0, 3.0), egui::Align2::CENTER_CENTER, "가", egui::FontId::proportional(13.5), theme::TEXT);
-            let bar = Rect::from_min_max(egui::pos2(main.left() + 6.0, main.bottom() - 6.0), egui::pos2(main.right() - 5.0, main.bottom() - 3.0));
+            p.text(egui::pos2(mid.x, letter_y), egui::Align2::CENTER_CENTER, "가", font, theme::TEXT);
+            let bar = Rect::from_min_max(egui::pos2(mid.x - 9.0, mid.y + 7.0), egui::pos2(mid.x + 9.0, mid.y + 10.0));
             p.rect_filled(bar, 1.0, pen_col.unwrap_or(Color32::BLACK));
         }
         Ink::Marker => {
-            // A highlighter pen: the letter on a strip of the pen's colour.
-            let back = Rect::from_center_size(main.center() + egui::vec2(0.5, 0.0), egui::vec2(17.0, 16.0));
+            let back = Rect::from_min_max(egui::pos2(mid.x - 9.0, mid.y - 10.0), egui::pos2(mid.x + 9.0, mid.y + 10.0));
             match pen_col {
                 Some(c) => {
                     p.rect_filled(back, 3.0, c);
@@ -1758,7 +1762,7 @@ fn color_button(ui: &mut egui::Ui, kind: Ink, pen: &mut Option<Color>, recent: &
                     p.rect_stroke(back, 3.0, Stroke::new(1.0, theme::TEXT_DIM), egui::StrokeKind::Inside);
                 }
             }
-            p.text(back.center(), egui::Align2::CENTER_CENTER, "가", egui::FontId::proportional(12.5), if pen_col.is_some() { Color32::BLACK } else { theme::TEXT });
+            p.text(egui::pos2(mid.x, letter_y), egui::Align2::CENTER_CENTER, "가", font, if pen_col.is_some() { Color32::BLACK } else { theme::TEXT });
         }
     }
     let c = arrow.center() + egui::vec2(0.0, 1.0);
