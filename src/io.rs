@@ -43,7 +43,7 @@ pub fn can_save(path: &Path) -> bool {
 
 pub fn save(doc: &Document, path: &Path) -> Result<(), String> {
     let bytes: Vec<u8> = match Format::from_path(path) {
-        Some(Format::Hwpx) => return Err("hwpx 저장은 준비 중입니다".into()),
+        Some(Format::Hwpx) => crate::hwpx_write::write(doc)?,
         _ => return Err("hwpx 또는 docx로 저장할 수 있습니다".into()),
     };
     std::fs::write(path, bytes).map_err(|e| format!("{}: {e}", path.display()))

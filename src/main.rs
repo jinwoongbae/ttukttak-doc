@@ -4,9 +4,11 @@ mod app;
 mod editor;
 mod fonts;
 mod hwpx;
+mod hwpx_write;
 mod io;
 mod layout;
 mod model;
+mod pdf;
 mod render;
 mod xml;
 
@@ -39,13 +41,29 @@ fn main() {
         }
         return;
     }
+    // ttukttak-doc --convert <in> <out>   saves in the format of <out>'s extension
+    if args.first().map(String::as_str) == Some("--convert") && args.len() >= 3 {
+        attach_console();
+        let r = io::open(&PathBuf::from(&args[1])).and_then(|d| io::save(&d, &PathBuf::from(&args[2])));
+        if let Err(e) = r {
+            eprintln!("{e}");
+            std::process::exit(1);
+        }
+        return;
+    }
     let open = args.first().filter(|a| !a.starts_with("--")).map(PathBuf::from);
     let opt = |name: &str| args.iter().position(|a| a == name).and_then(|i| args.get(i + 1)).cloned();
     let capture = opt("--capture").map(PathBuf::from);
     let script = opt("--type");
     let mut vb = eframe::egui::ViewportBuilder::default().with_title("뚝딱문서").with_inner_size([1200.0, 860.0]);
     vb = if capture.is_some() { vb.with_active(false).with_position([40.0, 40.0]) } else { vb.with_maximized(true) };
-    let options = eframe::NativeOptions { viewport: vb.with_min_inner_size([700.0, 480.0]).with_drag_and_drop(true), ..Default::default() };
+    let options = eframe::NativeOptions {
+        viewport: vb
+            .with_min_inner_size([700.0, 480.0])
+            .with_drag_and_drop(true)
+            .with_icon(eframe::icon_data::from_png_bytes(include_bytes!("../assets/icon.png")).unwrap_or_default()),
+        ..Default::default()
+    };
     let r = eframe::run_native(
         "뚝딱문서",
         options,

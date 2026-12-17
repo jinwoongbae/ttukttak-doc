@@ -154,6 +154,27 @@ impl App {
         }
     }
 
+    /// Saves a PDF; for printing, a temporary one opened in the system's PDF viewer.
+    fn export_pdf(&mut self, print: bool) {
+        let stem = self.ed.doc.path.as_ref().and_then(|p| p.file_stem()).map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "새 문서".into());
+        let path = if print {
+            Some(std::env::temp_dir().join(format!("{stem}-인쇄.pdf")))
+        } else {
+            rfd::FileDialog::new().set_file_name(format!("{stem}.pdf")).add_filter("PDF", &["pdf"]).save_file()
+        };
+        let Some(path) = path else { return };
+        let layout = Layouter::run(&self.ed.doc, &mut self.fonts);
+        match crate::pdf::write(&self.ed.doc, &layout, &self.fonts).and_then(|b| std::fs::write(&path, b).map_err(|e| e.to_string())) {
+            Ok(()) => {
+                self.status = format!("PDF를 만들었습니다: {}", path.display());
+                if print {
+                    let _ = std::process::Command::new("explorer").arg(&path).spawn();
+                }
+            }
+            Err(e) => self.status = format!("PDF를 만들지 못했습니다: {e}"),
+        }
+    }
+
     fn scale(&self) -> f32 {
         self.zoom * PT
     }
@@ -311,6 +332,7 @@ impl App {
             Key::I if cmd => self.toggle(|s| &mut s.italic),
             Key::U if cmd => self.toggle(|s| &mut s.underline),
             Key::S if cmd => self.save(sh),
+            Key::P if cmd => self.export_pdf(true),
             Key::O if cmd => self.open_dialog(),
             Key::N if cmd => self.new_doc(),
             Key::Plus | Key::Equals if cmd => self.zoom = (self.zoom * 1.1).min(5.0),
@@ -363,6 +385,12 @@ impl App {
             }
             if ui.button("다른 이름으로").on_hover_text("Ctrl+Shift+S").clicked() {
                 self.save(true);
+            }
+            if ui.button("PDF").on_hover_text("PDF로 저장 (보내기·인쇄용)").clicked() {
+                self.export_pdf(false);
+            }
+            if ui.button("인쇄").on_hover_text("PDF로 만들어 열어 줍니다. 열린 창에서 인쇄하세요 (Ctrl+P)").clicked() {
+                self.export_pdf(true);
             }
             ui.separator();
             if ui.button("↶").on_hover_text("되돌리기 Ctrl+Z").clicked() {
