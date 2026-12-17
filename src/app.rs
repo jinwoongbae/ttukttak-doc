@@ -1432,6 +1432,10 @@ impl eframe::App for App {
                     self.choose_format = true;
                 }
                 Ok("colors") => egui::Popup::open_id(&ctx, egui::Id::new("ink-text").with("pop")),
+                Ok("colormore") => {
+                    egui::Popup::open_id(&ctx, egui::Id::new("ink-text").with("pop"));
+                    ctx.data_mut(|d| d.insert_temp(egui::Id::new("ink-text").with("more"), true));
+                }
                 Ok("markers") => egui::Popup::open_id(&ctx, egui::Id::new("ink-marker").with("pop")),
                 Ok("tabs") => {
                     for p in std::env::var("TTDOC_OPEN2").unwrap_or_default().split(';').filter(|p| !p.is_empty()) {
@@ -1761,6 +1765,7 @@ fn color_button(ui: &mut egui::Ui, kind: Ink, pen: &mut Option<Color>, recent: &
         ui.spacing_mut().item_spacing = egui::vec2(4.0, 4.0);
         let sz = 18.0;
         ui.set_width(10.0 * sz + 9.0 * 4.0);
+        ui.set_max_width(10.0 * sz + 9.0 * 4.0);
         match kind {
             Ink::Text => {
                 // "자동" = black, as Hangul and Word start with.
@@ -1867,12 +1872,8 @@ fn color_button(ui: &mut egui::Ui, kind: Ink, pen: &mut Option<Color>, recent: &
             ui.data_mut(|d| d.insert_temp(more_id, more));
         }
         if more {
-            let mut c = pen_col.or(current.map(|c| Color32::from_rgb(c.0, c.1, c.2))).unwrap_or(Color32::BLACK);
-            if egui::color_picker::color_picker_color32(ui, &mut c, egui::color_picker::Alpha::Opaque) {
-                // Live: the pen follows; applied when the palette closes with "적용".
-                *pen = Some(Color(c.r(), c.g(), c.b()));
-            }
-            if ui.add(egui::Button::new("이 색 적용").min_size(egui::vec2(ui.available_width(), 26.0))).clicked() {
+            let start = current.map(|c| Color32::from_rgb(c.0, c.1, c.2)).or(pen_col).unwrap_or(Color32::BLACK);
+            if let Some(c) = custom_color(ui, id.with("custom"), start) {
                 chosen = Some(Some(Color(c.r(), c.g(), c.b())));
             }
         }
@@ -1893,4 +1894,132 @@ fn color_button(ui: &mut egui::Ui, kind: Ink, pen: &mut Option<Color>, recent: &
         picked = Some(c);
     }
     picked
+}
+
+/// A colour chooser: a saturation/brightness field, a hue bar, the old and
+/// new colour side by side, hex and R G B fields, and "적용". Returns the
+/// colour when 적용 is pressed.
+fn custom_color(ui: &mut egui::Ui, id: egui::Id, start: Color32) -> Option<Color32> {
+    use egui::ecolor::Hsva;
+    let hsv_id = id.with("hsv");
+    let hex_id = id.with("hex");
+    let mut hsv: Hsva = ui.data(|d| d.get_temp(hsv_id)).unwrap_or_else(|| Hsva::from(start));
+    let w = ui.available_width();
+    let mut changed = false;
+    // Saturation (x) and brightness (y) for the chosen hue.
+    let (field, resp) = ui.allocate_exact_size(egui::vec2(w, 132.0), Sense::click_and_drag());
+    if let Some(p) = resp.interact_pointer_pos() {
+        hsv.s = ((p.x - field.left()) / field.width()).clamp(0.0, 1.0);
+        hsv.v = 1.0 - ((p.y - field.top()) / field.height()).clamp(0.0, 1.0);
+        changed = true;
+    }
+    let n = 24;
+    let mut mesh = egui::Mesh::default();
+    for j in 0..=n {
+        for i in 0..=n {
+            let (x, y) = (i as f32 / n as f32, j as f32 / n as f32);
+            let col: Color32 = Hsva::new(hsv.h, x, 1.0 - y, 1.0).into();
+            mesh.colored_vertex(field.min + egui::vec2(x * field.width(), y * field.height()), col);
+        }
+    }
+    for j in 0..n {
+        for i in 0..n {
+            let a = (j * (n + 1) + i) as u32;
+            let b = a + 1;
+            let c = a + (n + 1) as u32;
+            mesh.add_triangle(a, b, c);
+            mesh.add_triangle(b, c + 1, c);
+        }
+    }
+    let p = ui.painter();
+    p.add(mesh);
+    p.rect_stroke(field, 4.0, Stroke::new(1.0, theme::BORDER), egui::StrokeKind::Inside);
+    let knob = egui::pos2(field.left() + hsv.s * field.width(), field.top() + (1.0 - hsv.v) * field.height());
+    p.circle_stroke(knob, 6.0, Stroke::new(2.0, Color32::WHITE));
+    p.circle_stroke(knob, 7.5, Stroke::new(1.0, Color32::from_black_alpha(140)));
+    ui.add_space(6.0);
+    // Hue.
+    let (bar, resp) = ui.allocate_exact_size(egui::vec2(w, 14.0), Sense::click_and_drag());
+    if let Some(pt) = resp.interact_pointer_pos() {
+        hsv.h = ((pt.x - bar.left()) / bar.width()).clamp(0.0, 0.9999);
+        changed = true;
+    }
+    let mut mesh = egui::Mesh::default();
+    let segs = 36;
+    for k in 0..=segs {
+        let t = k as f32 / segs as f32;
+        let col: Color32 = Hsva::new(t, 1.0, 1.0, 1.0).into();
+        let x = bar.left() + t * bar.width();
+        mesh.colored_vertex(egui::pos2(x, bar.top()), col);
+        mesh.colored_vertex(egui::pos2(x, bar.bottom()), col);
+    }
+    for k in 0..segs as u32 {
+        let a = k * 2;
+        mesh.add_triangle(a, a + 1, a + 2);
+        mesh.add_triangle(a + 1, a + 3, a + 2);
+    }
+    let p = ui.painter();
+    p.add(mesh);
+    let hx = bar.left() + hsv.h * bar.width();
+    let handle = Rect::from_center_size(egui::pos2(hx, bar.center().y), egui::vec2(6.0, 18.0));
+    p.rect_filled(handle, 3.0, Color32::WHITE);
+    p.rect_stroke(handle, 3.0, Stroke::new(1.0, Color32::from_black_alpha(140)), egui::StrokeKind::Outside);
+    ui.add_space(8.0);
+    let mut col: Color32 = hsv.into();
+    // Old | new, then hex and R G B.
+    ui.horizontal(|ui| {
+        let (r, _) = ui.allocate_exact_size(egui::vec2(52.0, 44.0), Sense::hover());
+        let (top, bottom) = r.split_top_bottom_at_fraction(0.5);
+        let p = ui.painter();
+        p.rect_filled(top, egui::CornerRadius { nw: 5, ne: 5, sw: 0, se: 0 }, start);
+        p.rect_filled(bottom, egui::CornerRadius { nw: 0, ne: 0, sw: 5, se: 5 }, col);
+        p.rect_stroke(r, 5.0, Stroke::new(1.0, Color32::from_white_alpha(40)), egui::StrokeKind::Inside);
+        ui.vertical(|ui| {
+            ui.spacing_mut().item_spacing.y = 4.0;
+            let mut hex: String = ui.data(|d| d.get_temp(hex_id)).unwrap_or_else(|| format!("#{:02X}{:02X}{:02X}", col.r(), col.g(), col.b()));
+            ui.horizontal(|ui| {
+                ui.label(egui::RichText::new("코드").size(11.5).color(theme::TEXT_DIM));
+                let r = ui.add(egui::TextEdit::singleline(&mut hex).desired_width(76.0).font(egui::TextStyle::Monospace));
+                if r.changed() {
+                    let h = hex.trim().trim_start_matches('#');
+                    if h.len() == 6
+                        && let Ok(v) = u32::from_str_radix(h, 16)
+                    {
+                        let c = Color32::from_rgb((v >> 16) as u8, (v >> 8) as u8, v as u8);
+                        hsv = Hsva::from(c);
+                        col = c;
+                    }
+                    ui.data_mut(|d| d.insert_temp(hex_id, hex.clone()));
+                } else if !r.has_focus() {
+                    ui.data_mut(|d| d.remove::<String>(hex_id));
+                }
+            });
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 3.0;
+                let mut rgb = [col.r(), col.g(), col.b()];
+                let mut edited = false;
+                for (k, label) in ["R", "G", "B"].iter().enumerate() {
+                    ui.label(egui::RichText::new(*label).size(11.0).color(theme::TEXT_DIM));
+                    // Fixed width: the popup mustn't grow when 9 becomes 10 or 100.
+                    edited |= ui.add_sized([36.0, 22.0], egui::DragValue::new(&mut rgb[k]).range(0..=255).speed(1.0)).changed();
+                }
+                if edited {
+                    col = Color32::from_rgb(rgb[0], rgb[1], rgb[2]);
+                    hsv = Hsva::from(col);
+                    ui.data_mut(|d| d.remove::<String>(hex_id));
+                }
+            });
+        });
+    });
+    if changed {
+        ui.data_mut(|d| d.remove::<String>(hex_id));
+    }
+    ui.data_mut(|d| d.insert_temp(hsv_id, hsv));
+    ui.add_space(8.0);
+    let apply = ui.add_sized([w, 30.0], egui::Button::new(egui::RichText::new("이 색 적용").color(Color32::WHITE).strong()).fill(theme::ACCENT_DIM).stroke(Stroke::new(1.0, theme::ACCENT)));
+    if apply.clicked() {
+        ui.data_mut(|d| d.remove::<Hsva>(hsv_id));
+        return Some(col);
+    }
+    None
 }
