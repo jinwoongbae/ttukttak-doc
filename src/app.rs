@@ -67,6 +67,9 @@ pub struct App {
     recent_colors: Vec<Color>,
     /// Colours the user keeps ("내 색"), saved between runs.
     my_colors: Vec<Color>,
+    /// The 특수 문자 panel's page and the symbols put in lately.
+    symbol_tab: usize,
+    recent_symbols: Vec<String>,
     /// The "save as which kind?" window is open.
     choose_format: bool,
     /// What waits for that save to finish (closing a tab or the window).
@@ -139,6 +142,8 @@ impl App {
             confirm_close: false,
             pending: None,
             choose_format: false,
+            symbol_tab: 0,
+            recent_symbols: cc.storage.and_then(|st| st.get_string("recent_symbols")).map(|v| v.split('\u{1f}').filter(|x| !x.is_empty()).map(String::from).collect()).unwrap_or_default(),
             pen_text: Some(Color(255, 0, 0)),
             pen_marker: Some(Color(255, 255, 0)),
             recent_colors: cc.storage.and_then(|st| st.get_string("recent_colors")).map(|v| parse_colors(&v)).unwrap_or_default(),
@@ -624,6 +629,7 @@ impl App {
             }
             Key::Home => self.line_edge(false, sh),
             Key::End => self.line_edge(true, sh),
+            Key::Enter if m.command => self.page_break(),
             Key::Enter => {
                 if sh {
                     self.insert_run(RunKind::LineBreak);
@@ -1158,6 +1164,90 @@ impl App {
             });
             act(ui, "표 지우기", |e| e.delete_table());
         });
+        if tool_button(ui, Icon::Picture, "그림", "그림 넣기 (png, jpg, bmp, gif)").clicked() {
+            self.insert_picture();
+        }
+        // The smaller three stacked, so the ribbon stays narrow.
+        let mut symbols = None;
+        let mut dates = None;
+        ui.vertical(|ui| {
+            ui.spacing_mut().item_spacing.y = 1.0;
+            if mini_button(ui, Icon::PageBreak, "쪽 나누기", "여기서 다음 쪽으로 넘기기 (Ctrl+Enter)").clicked() {
+                self.page_break();
+            }
+            symbols = Some(mini_button(ui, Icon::Symbol, "특수 문자", "기호, 원 숫자, 단위 넣기"));
+            dates = Some(mini_button(ui, Icon::Date, "날짜·시각", "오늘 날짜·지금 시각 넣기"));
+        });
+        let resp = symbols.unwrap();
+        egui::Popup::from_toggle_button_response(&resp).id(egui::Id::new("symbols")).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
+            if let Some(t) = symbol_panel(ui, &mut self.symbol_tab, &mut self.recent_symbols) {
+                self.ed.insert(&t);
+                self.after_edit();
+                self.doc_focus = true;
+            }
+        });
+        let resp = dates.unwrap();
+        egui::Popup::from_toggle_button_response(&resp).id(egui::Id::new("dates")).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
+            if let Some(t) = date_panel(ui) {
+                self.ed.insert(&t);
+                self.after_edit();
+                self.doc_focus = true;
+                ui.close();
+            }
+        });
+    }
+
+    fn insert_picture(&mut self) {
+        let Some(path) = rfd::FileDialog::new().add_filter("그림", &["png", "jpg", "jpeg", "bmp", "gif"]).pick_file() else { return };
+        let bytes = match std::fs::read(&path) {
+            Ok(b) => b,
+            Err(e) => {
+                self.status = format!("그림을 읽지 못했습니다: {e}");
+                return;
+            }
+        };
+        let reader = match image::ImageReader::new(std::io::Cursor::new(&bytes)).with_guessed_format() {
+            Ok(r) => r,
+            Err(e) => {
+                self.status = format!("그림을 읽지 못했습니다: {e}");
+                return;
+            }
+        };
+        let ext = match reader.format() {
+            Some(image::ImageFormat::Png) => "png",
+            Some(image::ImageFormat::Jpeg) => "jpg",
+            Some(image::ImageFormat::Bmp) => "bmp",
+            Some(image::ImageFormat::Gif) => "gif",
+            _ => {
+                self.status = "png, jpg, bmp, gif 그림만 넣을 수 있습니다".into();
+                return;
+            }
+        };
+        let Ok((pw, ph)) = reader.into_dimensions() else {
+            self.status = "그림 크기를 알 수 없습니다".into();
+            return;
+        };
+        // Pixels at 96 dpi, made smaller to fit the text width and most of a page.
+        let (mut w, mut h) = (pw as f32 * 0.75, ph as f32 * 0.75);
+        let page = &self.ed.doc.sections[self.ed.caret.path.0[0]].page;
+        let max_h = (page.height - page.top - page.bottom) * 0.8;
+        let k = (self.ed.room_here() / w).min(max_h / h).min(1.0);
+        w *= k;
+        h *= k;
+        let i = self.ed.insert_picture(bytes, ext, w.max(1.0), h.max(1.0));
+        // An undo may have dropped a picture that had this number.
+        self.renderer.forget_image(i);
+        self.after_edit();
+        self.want_focus = true;
+    }
+
+    fn page_break(&mut self) {
+        if self.ed.page_break() {
+            self.after_edit();
+        } else {
+            self.status = "표 안에서는 쪽을 나눌 수 없습니다".into();
+        }
+        self.doc_focus = true;
     }
 
     fn status_bar(&mut self, ui: &mut egui::Ui) {
@@ -1435,6 +1525,7 @@ impl eframe::App for App {
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
         storage.set_string("font_favorites", self.picker.saved());
         storage.set_string("my_colors", hex_list(&self.my_colors));
+        storage.set_string("recent_symbols", self.recent_symbols.join("\u{1f}"));
         storage.set_string("recent_colors", hex_list(&self.recent_colors));
     }
 
@@ -1480,6 +1571,18 @@ impl eframe::App for App {
                     egui::Popup::open_id(&ctx, egui::Id::new("ink-text").with("pop"));
                     ctx.data_mut(|d| d.insert_temp(egui::Id::new("ink-text").with("more"), true));
                 }
+                Ok("picture") => {
+                    // TTDOC_PIC=<png>: put that picture in, as the 그림 button would.
+                    if let Ok(f) = std::env::var("TTDOC_PIC")
+                        && let Ok(b) = std::fs::read(f)
+                    {
+                        self.ed.insert("그림 앞 ");
+                        self.ed.insert_picture(b, "png", 200.0, 120.0);
+                        self.ed.insert(" 그림 뒤");
+                    }
+                }
+                Ok("symbols") => egui::Popup::open_id(&ctx, egui::Id::new("symbols")),
+                Ok("dates") => egui::Popup::open_id(&ctx, egui::Id::new("dates")),
                 Ok("colormore") => {
                     egui::Popup::open_id(&ctx, egui::Id::new("ink-text").with("pop"));
                     ctx.data_mut(|d| d.insert_temp(egui::Id::new("ink-text").with("more"), true));
@@ -1660,6 +1763,21 @@ fn group(ui: &mut egui::Ui, title: &str, add: impl FnOnce(&mut egui::Ui)) {
 }
 
 /// Big icon-over-label button.
+/// A slim ribbon row: a small icon and its name.
+fn mini_button(ui: &mut egui::Ui, icon: Icon, label: &str, tip: &str) -> egui::Response {
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(84.0, 18.0), Sense::click());
+    let p = ui.painter();
+    if resp.is_pointer_button_down_on() {
+        p.rect_filled(rect, 4.0, theme::ACCENT_DIM);
+    } else if resp.hovered() {
+        p.rect_filled(rect, 4.0, theme::HOVER);
+    }
+    let col = if resp.hovered() { Color32::WHITE } else { theme::TEXT };
+    icons::paint(p, Rect::from_center_size(egui::pos2(rect.left() + 11.0, rect.center().y), egui::vec2(16.0, 16.0)), icon, col, theme::ACCENT);
+    p.text(egui::pos2(rect.left() + 23.0, rect.center().y), egui::Align2::LEFT_CENTER, label, egui::FontId::proportional(12.0), col);
+    resp.on_hover_text(tip)
+}
+
 fn tool_button(ui: &mut egui::Ui, icon: Icon, label: &str, tip: &str) -> egui::Response {
     let (rect, resp) = ui.allocate_exact_size(egui::vec2(52.0, 56.0), Sense::click());
     let p = ui.painter();
@@ -2238,4 +2356,159 @@ fn parse_colors(s: &str) -> Vec<Color> {
             (h.trim().trim_start_matches('#').len() == 6).then(|| Color((v >> 16) as u8, (v >> 8) as u8, v as u8))
         })
         .collect()
+}
+
+const SYMBOL_TABS: [(&str, &str); 6] = [
+    ("기호", "※★☆●○◎◆◇■□▲△▼▽▶▷◀◁♥♡♣♧♠♤☎☏☞☜✓✗·…‥〃§¶†‡※"),
+    ("괄호", "「」『』【】〈〉《》〔〕（）［］｛｝‘’“”〝〟"),
+    ("화살표", "→←↑↓↔↕⇒⇔⇐⇑⇓↗↘↙↖"),
+    ("수학", "±×÷≠≤≥≒≡∞∴∵√∑∏∫∮∂∇∈∋⊂⊃∪∩∧∨¬∀∃°′″‰％"),
+    ("번호", "①②③④⑤⑥⑦⑧⑨⑩⑪⑫⑬⑭⑮⑯⑰⑱⑲⑳㉠㉡㉢㉣㉤㉥㉦㉧㉨㉩㉪㉫㉬㉭㉮㉯㉰㉱㉲㉳㉴㉵㉶㉷㉸㉹㉺㉻ⅠⅡⅢⅣⅤⅥⅦⅧⅨⅩⅰⅱⅲⅳⅴⅵⅶⅷⅸⅹ⑴⑵⑶⑷⑸⑹⑺⑻⑼⑽"),
+    ("단위", "㎜㎝㎞㎡㎥㎎㎏㎖ℓ㏄㎾㎽℃℉₩$€¥£¢㈜㉿№™©®㏇"),
+];
+
+/// The 특수 문자 panel: pages of symbols and the ones used lately. Returns the
+/// symbol clicked.
+fn symbol_panel(ui: &mut egui::Ui, tab: &mut usize, recent: &mut Vec<String>) -> Option<String> {
+    const CELL: f32 = 30.0;
+    const COLS: usize = 10;
+    let width = COLS as f32 * CELL;
+    ui.set_width(width);
+    let mut out = None;
+    // Page tabs as a segmented bar.
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 0.0;
+        let w = width / SYMBOL_TABS.len() as f32;
+        for (i, (name, _)) in SYMBOL_TABS.iter().enumerate() {
+            let (r, resp) = ui.allocate_exact_size(egui::vec2(w, 26.0), Sense::click());
+            let on = *tab == i;
+            let p = ui.painter();
+            if on {
+                p.rect_filled(r.shrink(1.0), 4.0, theme::ACCENT_DIM);
+            } else if resp.hovered() {
+                p.rect_filled(r.shrink(1.0), 4.0, theme::HOVER);
+            }
+            p.text(r.center(), egui::Align2::CENTER_CENTER, *name, egui::FontId::proportional(12.5), if on { Color32::WHITE } else { theme::TEXT });
+            if resp.clicked() {
+                *tab = i;
+            }
+        }
+    });
+    ui.add_space(6.0);
+    let mut grid = |ui: &mut egui::Ui, items: Vec<String>| {
+        ui.spacing_mut().item_spacing = egui::vec2(0.0, 0.0);
+        for row in items.chunks(COLS) {
+            ui.horizontal(|ui| {
+                for t in row {
+                    let (r, resp) = ui.allocate_exact_size(egui::vec2(CELL, CELL), Sense::click());
+                    let p = ui.painter();
+                    if resp.hovered() {
+                        p.rect_filled(r.shrink(1.0), 4.0, theme::HOVER);
+                        p.rect_stroke(r.shrink(1.0), 4.0, Stroke::new(1.0, theme::ACCENT), egui::StrokeKind::Inside);
+                    }
+                    p.text(r.center(), egui::Align2::CENTER_CENTER, t, egui::FontId::proportional(16.0), if resp.hovered() { Color32::WHITE } else { theme::TEXT });
+                    let code = t.chars().next().map(|c| format!("U+{:04X}", c as u32)).unwrap_or_default();
+                    if resp.on_hover_text(code).clicked() {
+                        out = Some(t.clone());
+                    }
+                }
+            });
+        }
+    };
+    let items: Vec<String> = SYMBOL_TABS[*tab].1.chars().map(String::from).collect();
+    egui::ScrollArea::vertical().id_salt("symbol-grid").max_height(6.0 * CELL).show(ui, |ui| grid(ui, items));
+    if !recent.is_empty() {
+        ui.add_space(6.0);
+        ui.label(egui::RichText::new("최근에 쓴 문자").size(11.5).color(theme::TEXT_DIM));
+        grid(ui, recent.clone());
+    }
+    if let Some(t) = &out {
+        recent.retain(|r| r != t);
+        recent.insert(0, t.clone());
+        recent.truncate(COLS);
+    }
+    out
+}
+
+/// The computer's local date and time: (year, month, day, weekday 0=Sunday, hour, minute).
+fn local_now() -> (u16, u16, u16, u16, u16, u16) {
+    #[cfg(windows)]
+    {
+        #[repr(C)]
+        #[derive(Default)]
+        struct SystemTime {
+            year: u16,
+            month: u16,
+            day_of_week: u16,
+            day: u16,
+            hour: u16,
+            minute: u16,
+            second: u16,
+            ms: u16,
+        }
+        #[link(name = "kernel32")]
+        unsafe extern "system" {
+            fn GetLocalTime(st: *mut SystemTime);
+        }
+        let mut st = SystemTime::default();
+        // SAFETY: GetLocalTime only fills the struct it is given.
+        unsafe { GetLocalTime(&mut st) };
+        (st.year, st.month, st.day, st.day_of_week, st.hour, st.minute)
+    }
+    #[cfg(not(windows))]
+    {
+        let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0);
+        let days = secs.div_euclid(86400);
+        let rem = secs.rem_euclid(86400);
+        // Civil date from days since 1970 (Howard Hinnant's method).
+        let z = days + 719468;
+        let era = z.div_euclid(146097);
+        let doe = z - era * 146097;
+        let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+        let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+        let mp = (5 * doy + 2) / 153;
+        let d = doy - (153 * mp + 2) / 5 + 1;
+        let m = if mp < 10 { mp + 3 } else { mp - 9 };
+        let y = yoe + era * 400 + if m <= 2 { 1 } else { 0 };
+        let wd = (days + 4).rem_euclid(7);
+        (y as u16, m as u16, d as u16, wd as u16, (rem / 3600) as u16, (rem % 3600 / 60) as u16)
+    }
+}
+
+/// The 날짜 panel: today's date and the time in a few common forms.
+fn date_panel(ui: &mut egui::Ui) -> Option<String> {
+    let (y, mo, d, wd, h, mi) = local_now();
+    let day = ["일", "월", "화", "수", "목", "금", "토"][wd as usize % 7];
+    let (ampm, h12) = (if h < 12 { "오전" } else { "오후" }, if h % 12 == 0 { 12 } else { h % 12 });
+    let forms = [
+        format!("{y}년 {mo}월 {d}일"),
+        format!("{y}년 {mo}월 {d}일 {day}요일"),
+        format!("{y}. {mo}. {d}."),
+        format!("{y}-{mo:02}-{d:02}"),
+        format!("{y}/{mo:02}/{d:02}"),
+        format!("{ampm} {h12}:{mi:02}"),
+        format!("{h:02}:{mi:02}"),
+        format!("{y}년 {mo}월 {d}일 {ampm} {h12}:{mi:02}"),
+    ];
+    ui.set_width(250.0);
+    ui.spacing_mut().item_spacing.y = 0.0;
+    ui.label(egui::RichText::new("누르면 커서 자리에 넣습니다").size(11.5).color(theme::TEXT_DIM));
+    ui.add_space(4.0);
+    let mut out = None;
+    for (i, f) in forms.iter().enumerate() {
+        if i == 5 {
+            ui.add_space(3.0);
+            ui.separator();
+            ui.add_space(3.0);
+        }
+        let (r, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 28.0), Sense::click());
+        if resp.hovered() {
+            ui.painter().rect_filled(r, 4.0, theme::HOVER);
+        }
+        ui.painter().text(egui::pos2(r.left() + 10.0, r.center().y), egui::Align2::LEFT_CENTER, f, egui::FontId::proportional(13.5), if resp.hovered() { Color32::WHITE } else { theme::TEXT });
+        if resp.clicked() {
+            out = Some(f.clone());
+        }
+    }
+    out
 }

@@ -58,6 +58,11 @@ impl Renderer {
             .as_ref()
     }
 
+    /// Drops a decoded picture so the next draw decodes it again.
+    pub fn forget_image(&mut self, i: usize) {
+        self.images.remove(&i);
+    }
+
     fn image(&mut self, doc: &Document, i: usize) -> Option<&Pixmap> {
         self.images
             .entry(i)

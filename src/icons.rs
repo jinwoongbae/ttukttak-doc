@@ -24,6 +24,10 @@ pub enum Icon {
     Plus,
     IndentLess,
     IndentMore,
+    Picture,
+    PageBreak,
+    Symbol,
+    Date,
 }
 
 /// Paint `icon` inside `r` (designed on a 24x24 grid). `accent` colours details.
@@ -141,6 +145,38 @@ pub fn paint(p: &Painter, r: Rect, icon: Icon, color: Color32, accent: Color32) 
                 line(at(9.5, 12.0), at(5.5, 12.0), k);
                 tri((2.0, 12.0), -1.0);
             }
+        }
+        Icon::Picture => {
+            let r = Rect::from_min_max(at(3.0, 5.0), at(21.0, 19.0));
+            p.rect_stroke(r, 1.5 * s, st, StrokeKind::Middle);
+            p.add(Shape::convex_polygon(vec![at(5.0, 17.0), at(10.0, 10.5), at(14.0, 17.0)], color.gamma_multiply(0.8), Stroke::NONE));
+            p.add(Shape::convex_polygon(vec![at(11.0, 17.0), at(15.0, 12.5), at(19.0, 17.0)], accent, Stroke::NONE));
+            p.circle_filled(at(16.5, 8.8), 1.7 * s, accent);
+        }
+        Icon::PageBreak => {
+            // The bottom of one page, a dashed cut, the top of the next.
+            poly(&[(5.0, 2.0), (5.0, 8.5), (19.0, 8.5), (19.0, 2.0)], false, st);
+            poly(&[(5.0, 22.0), (5.0, 15.5), (19.0, 15.5), (19.0, 22.0)], false, st);
+            let k = Stroke::new(st.width, accent);
+            for i in 0..5 {
+                let x = 2.0 + i as f32 * 4.4;
+                line(at(x, 12.0), at(x + 2.4, 12.0), k);
+            }
+        }
+        Icon::Symbol => {
+            p.text(at(12.0, 12.5), eframe::egui::Align2::CENTER_CENTER, "※", eframe::egui::FontId::proportional(17.0 * s), color);
+            p.circle_filled(at(19.5, 4.5), 1.6 * s, accent);
+        }
+        Icon::Date => {
+            let r = Rect::from_min_max(at(3.5, 5.0), at(20.5, 20.0));
+            p.rect_stroke(r, 1.5 * s, st, StrokeKind::Middle);
+            p.rect_filled(Rect::from_min_max(at(3.5, 5.0), at(20.5, 9.5)), 0.0, accent.gamma_multiply(0.55));
+            line(at(8.0, 3.0), at(8.0, 7.0), st);
+            line(at(16.0, 3.0), at(16.0, 7.0), st);
+            for (x, y) in [(7.5, 13.0), (12.0, 13.0), (16.5, 13.0), (7.5, 16.8), (12.0, 16.8)] {
+                p.rect_filled(Rect::from_center_size(at(x, y), vec2(2.2, 2.0) * s), 0.0, color);
+            }
+            p.rect_filled(Rect::from_center_size(at(16.5, 16.8), vec2(2.2, 2.0) * s), 0.0, accent);
         }
         Icon::Plus => plus(p, r.center(), (6.0 * s).max(5.0), 2.0, color),
     }

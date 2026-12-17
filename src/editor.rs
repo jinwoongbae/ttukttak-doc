@@ -618,6 +618,62 @@ impl Editor {
         self.table_here().is_some()
     }
 
+    /// Puts a picture at the caret (in place of the selection), as one character.
+    /// Returns its index in `doc.images`.
+    pub fn insert_picture(&mut self, bytes: Vec<u8>, ext: &str, width: f32, height: f32) -> usize {
+        self.begin(false);
+        self.delete_selection_inner();
+        let style = self.style_here();
+        let image = self.doc.images.len();
+        self.doc.images.push(Image { bytes, ext: ext.to_string() });
+        if let Some(p) = self.doc.para_mut(&self.caret.path) {
+            p.insert_run(self.caret.off, Run { kind: RunKind::Picture(Picture { image, width, height }), cs: style });
+            self.caret.off += 1;
+        }
+        self.anchor = None;
+        self.changed();
+        self.refresh_order();
+        image
+    }
+
+    /// Room for a picture where the caret is: the text width (a cell's, in a table).
+    pub fn room_here(&self) -> f32 {
+        let p = &self.caret.path.0;
+        if let Some((tp, _)) = self.table_here()
+            && let Some((last, parent)) = tp.split_last()
+            && let Some(Block::Table(t)) = self.doc.blocks_at(parent).and_then(|b| b.get(*last))
+            && let Some(cell) = t.cells.get(p[p.len() - 2])
+        {
+            let w: f32 = t.col_widths.iter().skip(cell.col).take(cell.cols).sum();
+            return (w - cell.margin[0] - cell.margin[1]).max(20.0);
+        }
+        self.doc.sections[p[0]].page.text_width()
+    }
+
+    /// Starts a new page at the caret: what follows goes to the next page.
+    /// Not inside a table; returns false there.
+    pub fn page_break(&mut self) -> bool {
+        if self.in_table() {
+            return false;
+        }
+        self.begin(false);
+        self.delete_selection_inner();
+        self.split_here();
+        let path = self.caret.path.clone();
+        if let Some(ps) = self.doc.para(&path).map(|p| p.ps) {
+            let mut style = self.doc.para_styles.get(ps).cloned().unwrap_or_default();
+            style.page_break_before = true;
+            let ps = intern(&mut self.doc.para_styles, style);
+            if let Some(p) = self.doc.para_mut(&path) {
+                p.ps = ps;
+            }
+        }
+        self.anchor = None;
+        self.changed();
+        self.refresh_order();
+        true
+    }
+
     /// Puts a new table after the caret's paragraph, as wide as the text.
     pub fn insert_table(&mut self, rows: usize, cols: usize) {
         let (rows, cols) = (rows.clamp(1, 200), cols.clamp(1, 60));
@@ -926,6 +982,34 @@ mod tests {
         };
         assert!(ps(&e, 0));
         assert!(!ps(&e, 1));
+    }
+
+    #[test]
+    fn page_break_and_picture_survive_saving() {
+        let mut e = ed("앞쪽뒤쪽");
+        e.set_caret(Pos { path: ParaPath(vec![0, 0]), off: 2 }, false);
+        assert!(e.page_break());
+        assert_eq!(e.caret.path.0, vec![0, 1]);
+        // A tiny real png, 2x1 pixels.
+        let mut png = Vec::new();
+        image::RgbaImage::from_pixel(2, 1, image::Rgba([255, 0, 0, 255])).write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png).unwrap();
+        e.insert_picture(png, "png", 40.0, 20.0);
+        let dir = std::env::temp_dir();
+        for ext in ["hwpx", "docx"] {
+            let path = dir.join(format!("tt-insert-test.{ext}"));
+            crate::io::save(&e.doc, &path).unwrap();
+            let d = crate::io::open(&path).unwrap();
+            let paras: Vec<&Para> = d.sections[0].blocks.iter().filter_map(|b| if let Block::Para(p) = b { Some(p) } else { None }).collect();
+            assert_eq!(paras.len(), 2, "{ext}");
+            assert_eq!(paras[0].plain_text(), "앞쪽", "{ext}");
+            assert!(d.para_styles[paras[1].ps].page_break_before, "{ext}: page break kept");
+            assert!(paras[1].runs.iter().any(|r| matches!(r.kind, RunKind::Picture(_))), "{ext}: picture kept");
+            assert_eq!(d.images.len(), 1, "{ext}");
+            let _ = std::fs::remove_file(path);
+        }
+        // Not inside a table.
+        e.insert_table(1, 1);
+        assert!(!e.page_break());
     }
 
     #[test]
