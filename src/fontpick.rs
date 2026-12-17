@@ -76,11 +76,15 @@ impl FontPicker {
 
     /// `text` set in `font` at `size` pt, cropped to the ink, as a texture (cached).
     fn preview(&mut self, ctx: &egui::Context, fonts: &mut FontDb, font: &str, text: &str, size: f32) -> Option<(TextureHandle, Vec2)> {
-        let key = (font.to_string(), text.to_string(), (size * 10.0) as u32);
+        let ppp = ctx.pixels_per_point();
+        // Size and screen scale both in the key; samples typed and dropped don't pile up.
+        let key = (font.to_string(), text.to_string(), (size * 10.0 * ppp) as u32);
         if let Some(p) = self.previews.get(&key) {
             return p.clone();
         }
-        let ppp = ctx.pixels_per_point();
+        if self.previews.len() > 800 {
+            self.previews.clear();
+        }
         let mut doc = Document::blank();
         doc.char_styles[0] = CharStyle { font: font.into(), latin: font.into(), size, ..CharStyle::default() };
         doc.para_styles[0] = ParaStyle { align: Align::Left, line: LineSpacing::Percent(130.0), ..ParaStyle::default() };

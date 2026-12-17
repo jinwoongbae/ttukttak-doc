@@ -18,6 +18,12 @@ const GAP: f32 = 16.0;
 /// Screen points per document point at 100 %.
 const PT: f32 = 96.0 / 72.0;
 
+enum Pending {
+    Close,
+    New,
+    Open(Option<PathBuf>),
+}
+
 struct PageTex {
     tex: TextureHandle,
     scale: f32,
@@ -40,6 +46,14 @@ pub struct App {
     goal_x: Option<f32>,
     dragging: bool,
     confirm_close: bool,
+    /// What to do once the "save first?" question is answered.
+    pending: Option<Pending>,
+    /// Give the document the keyboard on the next frame.
+    want_focus: bool,
+    /// Tell the input method to drop its composition (it was committed here).
+    interrupt_ime: bool,
+    /// Text this program committed for the input method; its own late commit of it is ignored.
+    committed: Option<String>,
     allow_close: bool,
     /// Pages' top-left on screen in the last frame, for mouse hits.
     page_rects: Vec<Rect>,
@@ -76,6 +90,8 @@ impl App {
             },
             None => Document::blank(),
         };
+        // Ctrl+=/- zoom the page, not the whole interface.
+        cc.egui_ctx.options_mut(|o| o.zoom_with_keyboard = false);
         let mut app = App {
             ed: Editor::new(doc),
             fonts,
@@ -92,6 +108,10 @@ impl App {
             goal_x: None,
             dragging: false,
             confirm_close: false,
+            pending: None,
+            want_focus: true,
+            interrupt_ime: false,
+            committed: None,
             allow_close: false,
             page_rects: Vec::new(),
             size_text: String::new(),
@@ -125,7 +145,35 @@ impl App {
         }
     }
 
+    /// Runs `act` now, or first asks to save when there are unsaved edits.
+    fn ask(&mut self, act: Pending) {
+        if self.ed.dirty {
+            self.pending = Some(act);
+            self.confirm_close = true;
+        } else {
+            self.run(act, None);
+        }
+    }
+
+    fn run(&mut self, act: Pending, ctx: Option<&egui::Context>) {
+        match act {
+            Pending::Close => {
+                self.allow_close = true;
+                if let Some(ctx) = ctx {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                }
+            }
+            Pending::New => self.new_doc_now(),
+            Pending::Open(None) => self.open_dialog_now(),
+            Pending::Open(Some(p)) => self.open(p),
+        }
+    }
+
     fn open_dialog(&mut self) {
+        self.ask(Pending::Open(None));
+    }
+
+    fn open_dialog_now(&mut self) {
         if let Some(p) = rfd::FileDialog::new().add_filter("문서", &["hwp", "hwpx", "docx"]).add_filter("모든 파일", &["*"]).pick_file() {
             self.open(p);
         }
@@ -137,9 +185,7 @@ impl App {
                 self.status = skipped_message(&d);
                 self.ed = Editor::new(d);
                 self.renderer = Renderer::default();
-                self.textures.clear();
-                self.laid = (0, String::new());
-                self.relayout();
+                self.reset_view();
             }
             Err(e) => self.status = e,
         }
@@ -149,8 +195,12 @@ impl App {
         let mut path = self.ed.doc.path.clone();
         if ask || path.is_none() || !crate::io::can_save(path.as_deref().unwrap()) {
             let name = path.as_ref().and_then(|p| p.file_stem()).map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "새 문서".into());
+            let ext = match self.ed.doc.format {
+                Some(Format::Docx) => "docx",
+                _ => "hwpx",
+            };
             path = rfd::FileDialog::new()
-                .set_file_name(format!("{name}.hwpx"))
+                .set_file_name(format!("{name}.{ext}"))
                 .add_filter("한글 문서 (hwpx)", &["hwpx"])
                 .add_filter("워드 문서 (docx)", &["docx"])
                 .save_file();
@@ -171,7 +221,9 @@ impl App {
     fn export_pdf(&mut self, print: bool) {
         let stem = self.ed.doc.path.as_ref().and_then(|p| p.file_stem()).map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "새 문서".into());
         let path = if print {
-            Some(std::env::temp_dir().join(format!("{stem}-인쇄.pdf")))
+            // A new name each time: a viewer may still hold the last one open.
+            let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+            Some(std::env::temp_dir().join(format!("{stem}-인쇄-{t}.pdf")))
         } else {
             rfd::FileDialog::new().set_file_name(format!("{stem}.pdf")).add_filter("PDF", &["pdf"]).save_file()
         };
@@ -250,6 +302,14 @@ impl App {
                     }
                     self.ed.insert(&t);
                     self.after_edit();
+                }
+                Event::Ime(egui::ImeEvent::Preedit { text, .. }) if !text.is_empty() => {
+                    self.committed = None;
+                    self.preedit = text;
+                    self.scroll_to_caret = true;
+                }
+                Event::Ime(egui::ImeEvent::Commit(t)) if self.committed.as_deref() == Some(t.as_str()) => {
+                    self.committed = None;
                 }
                 Event::Ime(egui::ImeEvent::Preedit { text, .. }) => {
                     self.preedit = text;
@@ -401,11 +461,36 @@ impl App {
     }
 
     fn new_doc(&mut self) {
+        self.ask(Pending::New);
+    }
+
+    fn new_doc_now(&mut self) {
         self.ed = Editor::new(Document::blank());
+        self.status.clear();
+        self.reset_view();
+    }
+
+    /// A fresh document: top of page 1, keyboard on it, nothing half-typed.
+    fn reset_view(&mut self) {
         self.textures.clear();
         self.laid = (0, String::new());
-        self.status.clear();
+        self.preedit.clear();
+        self.goal_x = None;
+        self.dragging = false;
+        self.scroll_to_caret = true;
+        self.want_focus = true;
         self.relayout();
+    }
+
+    /// Puts letters still being composed by the input method into the text.
+    fn commit_preedit(&mut self) {
+        if !self.preedit.is_empty() {
+            let t = std::mem::take(&mut self.preedit);
+            self.ed.insert(&t);
+            self.committed = Some(t);
+            self.interrupt_ime = true;
+            self.after_edit();
+        }
     }
 
     fn toolbar(&mut self, ui: &mut egui::Ui) {
@@ -488,15 +573,21 @@ impl App {
                 if let Some(font) = self.picker.combo(ui, &mut self.fonts, &cs.font, &in_doc) {
                     self.set_font(font);
                 }
-                if self.size_text.is_empty() || !ui.memory(|m| m.has_focus(egui::Id::new("size"))) {
+                if !ui.memory(|m| m.has_focus(egui::Id::new("size"))) {
                     self.size_text = trim_num(cs.size);
                 }
                 let r = ui.add(egui::TextEdit::singleline(&mut self.size_text).id(egui::Id::new("size")).desired_width(34.0).horizontal_align(egui::Align::Center)).on_hover_text("글자 크기 (pt)");
                 if r.lost_focus() {
-                    if let Ok(v) = self.size_text.trim().parse::<f32>() {
+                    // Escape cancels; an unchanged number changes nothing.
+                    let escaped = ui.input(|i| i.key_pressed(Key::Escape));
+                    if let Ok(v) = self.size_text.trim().parse::<f32>()
+                        && !escaped
+                        && (v.clamp(1.0, 400.0) - cs.size).abs() > 0.001
+                    {
                         let v = v.clamp(1.0, 400.0);
                         self.ed.restyle(&|s| s.size = v);
                     }
+                    self.size_text = trim_num(cs.size);
                     // Back to typing in the document with the new size.
                     if ui.input(|i| i.key_pressed(Key::Enter)) {
                         ui.memory_mut(|m| m.request_focus(egui::Id::new("document")));
@@ -734,12 +825,18 @@ impl App {
                 self.page_rects.push(r);
                 y += h + GAP;
                 if !r.intersects(clip) {
+                    // Pages well out of view give their memory back.
+                    if !r.intersects(clip.expand(clip.height() * 2.0)) {
+                        self.textures[i] = None;
+                    }
                     continue;
                 }
                 for (k, a) in [(6.0, 14u8), (4.0, 22), (2.0, 34)] {
                     painter.rect_filled(r.expand(k).translate(Vec2::new(0.0, k * 0.6)), k, Color32::from_black_alpha(a));
                 }
-                let want = s * ppp;
+                // Within the graphics card's largest texture.
+                let max_side = ctx.input(|i| i.max_texture_side) as f32;
+                let want = (s * ppp).min(max_side / page.width.max(page.height).max(1.0));
                 let stale = match &self.textures[i] {
                     Some(t) => t.version != self.laid.0 || (t.scale - want).abs() > 0.01 || t.version == 0,
                     None => true,
@@ -756,11 +853,12 @@ impl App {
             }
             // Selection highlight.
             if let Some((a, b)) = self.ed.selection() {
-                let order: Vec<ParaPath> = self.ed.paths().to_vec();
-                let ia = order.iter().position(|p| *p == a.path).unwrap_or(0);
-                let ib = order.iter().position(|p| *p == b.path).unwrap_or(0);
+                let paths = self.ed.paths().to_vec();
+                let index: std::collections::HashMap<&ParaPath, usize> = paths.iter().enumerate().map(|(i, p)| (p, i)).collect();
+                let ia = index.get(&a.path).copied().unwrap_or(0);
+                let ib = index.get(&b.path).copied().unwrap_or(0);
                 for l in &self.layout.lines {
-                    let Some(pi) = order.iter().position(|p| *p == l.path) else { continue };
+                    let Some(&pi) = index.get(&l.path) else { continue };
                     if pi < ia || pi > ib {
                         continue;
                     }
@@ -786,7 +884,7 @@ impl App {
                 if focused {
                     let to_global = ui.ctx().layer_transform_to_global(ui.layer_id()).unwrap_or_default();
                     ui.output_mut(|o| {
-                        o.ime = Some(egui::output::IMEOutput { purpose: egui::IMEPurpose::Normal, rect: to_global * area, cursor_rect: to_global * cr, should_interrupt_composition: false });
+                        o.ime = Some(egui::output::IMEOutput { purpose: egui::IMEPurpose::Normal, rect: to_global * area, cursor_rect: to_global * cr, should_interrupt_composition: std::mem::take(&mut self.interrupt_ime) });
                     });
                 }
                 if self.scroll_to_caret {
@@ -802,9 +900,17 @@ impl App {
                 let shift = ui.input(|i| i.modifiers.shift);
                 if resp.drag_started() || resp.clicked() || (resp.dragged() && self.dragging) {
                     if let Some((pi, pr)) = self.page_rects.iter().enumerate().min_by(|a, b| dist(a.1, pos).total_cmp(&dist(b.1, pos))) {
+                        // A drag starts where the button went down, not where it was first noticed.
+                        if resp.drag_started() && !shift
+                            && let Some(o) = ui.input(|i| i.pointer.press_origin())
+                            && let Some((opi, opr)) = self.page_rects.iter().enumerate().min_by(|a, b| dist(a.1, o).total_cmp(&dist(b.1, o)))
+                            && let Some((path, off)) = self.layout.hit(opi, (o.x - opr.left()) / s, (o.y - opr.top()) / s)
+                        {
+                            self.ed.set_caret(Pos { path, off }, false);
+                        }
                         let (x, yy) = ((pos.x - pr.left()) / s, (pos.y - pr.top()) / s);
                         if let Some((path, off)) = self.layout.hit(pi, x, yy) {
-                            let extend = (resp.dragged() && !resp.drag_started()) || shift;
+                            let extend = resp.dragged() || shift;
                             self.ed.set_caret(Pos { path, off }, extend);
                             self.goal_x = None;
                             self.blink = Instant::now();
@@ -819,7 +925,7 @@ impl App {
             if resp.drag_stopped() {
                 self.dragging = false;
             }
-            if focused {
+            if focused && !self.confirm_close && !self.picker.is_open() {
                 self.handle_keys(ctx);
             }
         });
@@ -859,7 +965,8 @@ impl App {
                 let n = self.ed.replace_all(&q, &r);
                 self.status = format!("{n}곳을 바꿨습니다");
             }
-            if ui.button("닫기").clicked() || ui.input(|i| i.key_pressed(Key::Escape)) {
+            let esc = ui.input(|i| i.key_pressed(Key::Escape)) && !self.picker.is_open() && !self.confirm_close && !egui::Popup::is_any_open(ui.ctx());
+            if ui.button("닫기").clicked() || esc {
                 close = true;
             }
         });
@@ -922,11 +1029,19 @@ impl eframe::App for App {
         // Files dropped on the window.
         let dropped: Vec<PathBuf> = ctx.input(|i| i.raw.dropped_files.iter().map(|f| f.path().to_path_buf()).filter(|p| !p.as_os_str().is_empty()).collect());
         if let Some(p) = dropped.into_iter().next() {
-            self.open(p);
+            self.ask(Pending::Open(Some(p)));
         }
         if ctx.input(|i| i.viewport().close_requested()) && self.ed.dirty && !self.allow_close {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            self.pending = Some(Pending::Close);
             self.confirm_close = true;
+        }
+        // A click anywhere while a syllable is being composed finishes it where it is.
+        if !self.preedit.is_empty() && ctx.input(|i| i.pointer.any_pressed()) {
+            self.commit_preedit();
+        }
+        if std::mem::take(&mut self.want_focus) {
+            ctx.memory_mut(|m| m.request_focus(egui::Id::new("document")));
         }
         ctx.send_viewport_cmd(egui::ViewportCommand::Title(self.title()));
         self.frames += 1;
@@ -1020,30 +1135,57 @@ impl eframe::App for App {
         self.relayout();
 
         if self.confirm_close {
+            let what = match self.pending {
+                Some(Pending::Close) | None => "닫기 전에 저장할까요?",
+                Some(Pending::New) => "새 문서를 열기 전에 저장할까요?",
+                Some(Pending::Open(_)) => "다른 문서를 열기 전에 저장할까요?",
+            };
+            let mut answer = None;
             egui::Modal::new(egui::Id::new("close")).show(&ctx, |ui| {
                 ui.set_width(320.0);
                 ui.label(egui::RichText::new("저장하지 않은 내용이 있습니다").heading().color(theme::TEXT));
                 ui.add_space(4.0);
-                ui.label(egui::RichText::new("닫기 전에 저장할까요?").color(theme::TEXT_DIM));
+                ui.label(egui::RichText::new(what).color(theme::TEXT_DIM));
                 ui.add_space(10.0);
                 ui.horizontal(|ui| {
                     if ui.add(egui::Button::new(egui::RichText::new("저장").color(Color32::WHITE)).fill(theme::ACCENT_DIM).stroke(Stroke::new(1.0, theme::ACCENT))).clicked() {
-                        self.save(false);
-                        if !self.ed.dirty {
-                            self.allow_close = true;
-                            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-                        }
-                        self.confirm_close = false;
+                        answer = Some(1);
                     }
                     if ui.button("저장 안 함").clicked() {
-                        self.allow_close = true;
-                        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                        answer = Some(2);
                     }
-                    if ui.button("취소").clicked() {
-                        self.confirm_close = false;
+                    if ui.button("취소").clicked() || ui.input(|i| i.key_pressed(Key::Escape)) {
+                        answer = Some(0);
                     }
                 });
             });
+            match answer {
+                Some(1) => {
+                    self.save(false);
+                    self.confirm_close = false;
+                    // Saving cancelled or failed: stay.
+                    if !self.ed.dirty {
+                        if let Some(act) = self.pending.take() {
+                            self.run(act, Some(&ctx));
+                        }
+                    } else {
+                        self.pending = None;
+                    }
+                }
+                Some(2) => {
+                    self.confirm_close = false;
+                    self.ed.dirty = false;
+                    if let Some(act) = self.pending.take() {
+                        self.run(act, Some(&ctx));
+                    }
+                }
+                Some(_) => {
+                    self.confirm_close = false;
+                    self.pending = None;
+                    self.want_focus = true;
+                }
+                None => {}
+            }
         }
     }
 }
