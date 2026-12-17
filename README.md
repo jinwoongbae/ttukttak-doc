@@ -1,0 +1,64 @@
+# 뚝딱문서 (TtukttakDoc)
+
+무료 문서 편집기. 한글(hwp·hwpx)과 워드(docx) 문서를 열고, 고치고, 다시 저장합니다. Rust + egui.
+
+목표: 남이 보낸 한글·워드 문서를 돈 들이지 않고 열어 보고, 고쳐서 돌려보낼 수 있는 프로그램.
+
+## 실행
+
+```
+cargo run --release -- [문서.hwpx]
+```
+
+## 기능
+
+- **열기:** hwpx(한글 2010 이후의 XML 문서), hwp(한글 5.0 이후의 기본 형식), docx(워드). 파일을 창에 끌어다 놓아도 열립니다.
+- **보기:** 쪽 나누기, 글꼴·크기·진하게·기울임·밑줄·취소선·글자 색·형광펜, 위·아래 첨자, 장평·자간, 문단 정렬·들여쓰기·문단 간격·줄 간격(한글식 % 와 워드식 배수·고정·최소 모두), 표(칸 합치기, 테두리, 배경색, 세로 정렬), 그림, 글상자, 머리말·꼬리말, 쪽 번호. 아직 그대로 보여주지 못하는 것(수식, 도형, 차트 등)은 자리만 표시하고 상태 표시줄에 알려 줍니다.
+- **편집:** 글자 입력(한글 입력기 조합 중인 글자도 바로 보임), 지우기, 문단 나누기·합치기(Enter·Backspace), 줄 바꿈(Shift+Enter), 탭, 마우스로 위치 지정·끌어서 선택·더블클릭으로 낱말 선택, 방향키·Home·End·Ctrl+Home/End(Shift로 선택), 모두 선택, 잘라내기·복사·붙여넣기, 되돌리기·다시 하기, 글자 모양(글꼴·크기·진하게·기울임·밑줄·취소선·색), 문단 정렬, 찾기·바꾸기(Ctrl+F·Ctrl+H, 모두 바꾸기), 표 만들기·줄과 칸 넣기·지우기, 확대·축소
+- **저장:** hwpx, docx. PDF로 저장, 인쇄(PDF로 만들어 열어 줌)
+
+### 단축키
+
+| 키 | 하는 일 |
+|---|---|
+| Ctrl+N / Ctrl+O / Ctrl+S / Ctrl+Shift+S | 새 문서 / 열기 / 저장 / 다른 이름으로 저장 |
+| Ctrl+P | 인쇄 |
+| Ctrl+Z / Ctrl+Y | 되돌리기 / 다시 하기 |
+| Ctrl+B / Ctrl+I / Ctrl+U | 진하게 / 기울임 / 밑줄 |
+| Ctrl+F, Ctrl+H | 찾기·바꾸기 |
+| Ctrl+A | 모두 선택 |
+| Ctrl++ / Ctrl+- | 확대 / 축소 |
+
+### 글꼴
+
+문서가 쓰는 글꼴을 다음 순서로 찾습니다.
+
+1. 프로그램 폴더의 `fonts` (함께 설치되는 무료 글꼴)
+2. Windows 글꼴 폴더와 사용자 글꼴 폴더
+3. `%APPDATA%\ttukttak-doc\fonts` (직접 넣는 글꼴)
+
+PC에 없는 글꼴은 비슷한 글꼴로 대신합니다. 함초롬바탕·한컴바탕·신명조 → 나눔명조(없으면 바탕), 함초롬돋움·한컴돋움·중고딕 → 나눔고딕(없으면 맑은 고딕), Calibri → Carlito, Cambria → Caladea, Times New Roman → Tinos처럼 글자 폭이 같은 글꼴로 바꿔 줄이 같은 곳에서 나뉘게 합니다.
+
+함께 설치되는 글꼴(모두 SIL Open Font License 1.1): 나눔고딕, 나눔명조, 나눔고딕코딩, 나눔손글씨 펜, Noto Sans KR, Noto Serif KR, 고운바탕, 고운돋움, IBM Plex Sans KR, 검은고딕(Black Han Sans), 도현, Carlito, Caladea, Tinos, Cousine. 목록과 받는 곳은 `scripts/fonts.txt`, 라이선스는 설치 폴더의 `fonts\licenses`에 있습니다. 저장소에는 넣지 않고 `scripts\fetch_fonts.ps1`이 받아서 해시로 확인합니다.
+
+## 배포용 묶음 만들기
+
+```
+powershell -ExecutionPolicy Bypass -File scripts\package.ps1
+```
+
+글꼴을 받고(`third_party\fonts`), `dist\ttukttak-doc-<버전>-windows-x64\` 폴더와 같은 이름의 `.zip`을 만듭니다. [Inno Setup](https://jrsoftware.org/isdl.php) 7이 있으면 설치 파일 `dist\ttukttak-doc-<버전>-setup.exe`도 만듭니다(`installer\ttukttak-doc.iss`). 기본은 "나만 설치"(관리자 권한 없이)이고, hwp·hwpx·docx를 "연결 프로그램" 목록에 넣으며, 기본 프로그램으로 지정하는 것은 설치할 때 고를 수 있습니다(기본은 꺼짐).
+
+C 런타임을 exe 안에 넣어 빌드하므로(`.cargo/config.toml`) Visual C++ 재배포 패키지가 없는 PC에서도 실행됩니다.
+
+## 확인용 명령
+
+```
+ttukttak-doc --shot <문서> <쪽.png> [쪽 번호]   한 쪽을 그림으로
+ttukttak-doc --text <문서>                     글자만 출력
+ttukttak-doc --convert <원본> <새 파일>         새 파일의 확장자 형식으로 저장
+```
+
+## 라이선스
+
+GPL-3.0-or-later. hwp(OLE) 읽기는 cfb(MIT), 압축은 zip·flate2(MIT/Apache-2.0), XML은 quick-xml(MIT), 글자 모양 다듬기는 rustybuzz(MIT), 그리기는 tiny-skia(BSD-3-Clause)를 씁니다.
