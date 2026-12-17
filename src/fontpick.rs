@@ -63,6 +63,10 @@ impl FontPicker {
         }
     }
 
+    pub fn is_open(&self) -> bool {
+        self.window
+    }
+
     pub fn open_window(&mut self) {
         self.window = true;
         self.cat = if self.favorites.is_empty() { Cat::All } else { self.cat };

@@ -53,6 +53,8 @@ pub struct App {
     find: Option<(String, String)>,
     focus_find: bool,
     new_table: (usize, usize),
+    /// The document had the keyboard; toolbar clicks give it back.
+    doc_focus: bool,
 }
 
 impl App {
@@ -99,6 +101,7 @@ impl App {
             find: None,
             focus_find: false,
             new_table: (3, 3),
+            doc_focus: false,
         };
         app.relayout();
         app
@@ -489,11 +492,15 @@ impl App {
                     self.size_text = trim_num(cs.size);
                 }
                 let r = ui.add(egui::TextEdit::singleline(&mut self.size_text).id(egui::Id::new("size")).desired_width(34.0).horizontal_align(egui::Align::Center)).on_hover_text("글자 크기 (pt)");
-                if r.lost_focus()
-                    && let Ok(v) = self.size_text.trim().parse::<f32>()
-                {
-                    let v = v.clamp(1.0, 400.0);
-                    self.ed.restyle(&|s| s.size = v);
+                if r.lost_focus() {
+                    if let Ok(v) = self.size_text.trim().parse::<f32>() {
+                        let v = v.clamp(1.0, 400.0);
+                        self.ed.restyle(&|s| s.size = v);
+                    }
+                    // Back to typing in the document with the new size.
+                    if ui.input(|i| i.key_pressed(Key::Enter)) {
+                        ui.memory_mut(|m| m.request_focus(egui::Id::new("document")));
+                    }
                 }
                 let sizes = [8.0, 9.0, 10.0, 11.0, 12.0, 14.0, 16.0, 18.0, 20.0, 24.0, 28.0, 32.0, 36.0, 48.0, 72.0];
                 let mut pick = None;
@@ -959,6 +966,10 @@ impl eframe::App for App {
             ctx.request_repaint();
         }
 
+        let doc_id = egui::Id::new("document");
+        if ctx.memory(|m| m.has_focus(doc_id)) {
+            self.doc_focus = true;
+        }
         egui::Panel::top("toolbar").frame(egui::Frame::new().fill(theme::PANEL).stroke(Stroke::new(1.0, theme::BORDER))).show(ui, |ui| {
             self.toolbar(ui);
             ui.add_space(2.0);
@@ -983,6 +994,18 @@ impl eframe::App for App {
             egui::Panel::top("find").frame(egui::Frame::new().fill(theme::PANEL_DARK).inner_margin(egui::Margin::symmetric(10, 6))).show(ui, |ui| self.find_bar(ui));
         }
         egui::Panel::bottom("status").frame(egui::Frame::new().fill(theme::PANEL_DARK).inner_margin(egui::Margin::symmetric(10, 3))).show(ui, |ui| self.status_bar(ui));
+        // Toolbar buttons hand the keyboard back to the document, so the caret
+        // stays and typing goes on (with the new size, bold and so on). Text
+        // fields such as the size box keep it.
+        if self.doc_focus && !self.picker.is_open() && !self.confirm_close {
+            let focused = ctx.memory(|m| m.focused());
+            let typing_elsewhere = focused.is_some_and(|id| id != doc_id && egui::TextEdit::load_state(&ctx, id).is_some());
+            if typing_elsewhere {
+                self.doc_focus = false;
+            } else if focused != Some(doc_id) && !ctx.input(|i| i.pointer.any_down()) {
+                ctx.memory_mut(|m| m.request_focus(doc_id));
+            }
+        }
         self.relayout();
         egui::CentralPanel::no_frame().show(ui, |ui| {
             ui.painter().rect_filled(ui.max_rect(), 0.0, theme::DESK);
