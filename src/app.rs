@@ -7,6 +7,7 @@ use eframe::egui::{self, Color32, Event, Key, Pos2, Rect, Sense, Stroke, Texture
 
 use crate::editor::{Editor, Pos};
 use crate::fonts::FontDb;
+use crate::fontpick::FontPicker;
 use crate::icons::{self, Icon};
 use crate::theme;
 use crate::layout::{Layout, Layouter};
@@ -33,7 +34,7 @@ pub struct App {
     textures: Vec<Option<PageTex>>,
     zoom: f32,
     status: String,
-    families: Vec<String>,
+    picker: FontPicker,
     scroll_to_caret: bool,
     blink: Instant,
     goal_x: Option<f32>,
@@ -58,7 +59,7 @@ impl App {
     pub fn new(cc: &eframe::CreationContext, path: Option<PathBuf>) -> App {
         let fonts = FontDb::system();
         theme::apply(&cc.egui_ctx, &fonts);
-        let families = fonts.families();
+        let picker = FontPicker::new(&fonts, cc.storage.and_then(|st| st.get_string("font_favorites")));
         let mut status = String::new();
         let doc = match path {
             Some(p) => match crate::io::open(&p) {
@@ -83,7 +84,7 @@ impl App {
             textures: Vec::new(),
             zoom: 1.0,
             status,
-            families,
+            picker,
             scroll_to_caret: false,
             blink: Instant::now(),
             goal_x: None,
@@ -432,6 +433,14 @@ impl App {
         });
     }
 
+    fn set_font(&mut self, font: String) {
+        self.ed.restyle(&|s| {
+            s.font = font.clone();
+            s.latin = font.clone();
+        });
+        self.scroll_to_caret = false;
+    }
+
     fn open_find(&mut self) {
         if self.find.is_none() {
             let sel = self.ed.selected_text();
@@ -446,19 +455,14 @@ impl App {
             ui.spacing_mut().item_spacing.y = 4.0;
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 3.0;
-                let mut font = cs.font.clone();
-                egui::ComboBox::from_id_salt("font").width(150.0).selected_text(&font).height(420.0).show_ui(ui, |ui| {
-                    for f in &self.families {
-                        ui.selectable_value(&mut font, f.clone(), egui::RichText::new(f));
+                let mut in_doc: Vec<String> = Vec::new();
+                for c in &self.ed.doc.char_styles {
+                    if in_doc.len() < 8 && !c.font.is_empty() && !in_doc.iter().any(|f| f.eq_ignore_ascii_case(&c.font)) {
+                        in_doc.push(c.font.clone());
                     }
-                })
-                .response
-                .on_hover_text("글꼴");
-                if font != cs.font {
-                    self.ed.restyle(&|s| {
-                        s.font = font.clone();
-                        s.latin = font.clone();
-                    });
+                }
+                if let Some(font) = self.picker.combo(ui, &mut self.fonts, &cs.font, &in_doc) {
+                    self.set_font(font);
                 }
                 if self.size_text.is_empty() || !ui.memory(|m| m.has_focus(egui::Id::new("size"))) {
                     self.size_text = trim_num(cs.size);
@@ -881,6 +885,10 @@ fn skipped_message(d: &Document) -> String {
 }
 
 impl eframe::App for App {
+    fn save(&mut self, storage: &mut dyn eframe::Storage) {
+        storage.set_string("font_favorites", self.picker.saved());
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         // Files dropped on the window.
@@ -894,6 +902,14 @@ impl eframe::App for App {
         }
         ctx.send_viewport_cmd(egui::ViewportCommand::Title(self.title()));
         self.frames += 1;
+        if self.frames == 3 && self.capture.is_some() {
+            // For checking the font pickers in screenshots.
+            match std::env::var("TTDOC_SHOW").as_deref() {
+                Ok("fontwin") => self.picker.open_window(),
+                Ok("fontmenu") => egui::Popup::open_id(&ctx, egui::Id::new("font-menu")),
+                _ => {}
+            }
+        }
         if self.frames == 3 {
             if let Some(t) = self.script.take() {
                 for line in t.split("\\n") {
@@ -907,7 +923,7 @@ impl eframe::App for App {
         }
         if let Some(out) = self.capture.clone() {
             self.allow_close = true;
-            if self.frames == 20 {
+            if self.frames == 45 {
                 let c2 = ctx.clone();
                 ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(egui::ScreenshotCallback::new(move |img| {
                     let [w, h] = img.resolution();
@@ -951,6 +967,11 @@ impl eframe::App for App {
             ui.painter().rect_filled(ui.max_rect(), 0.0, theme::DESK);
             self.pages(ui, &ctx);
         });
+        let current = self.ed.doc.char_styles[self.ed.style_here()].font.clone();
+        if let Some(f) = self.picker.window(&ctx, &mut self.fonts, &current) {
+            self.set_font(f);
+            ctx.memory_mut(|m| m.request_focus(egui::Id::new("document")));
+        }
         self.relayout();
 
         if self.confirm_close {

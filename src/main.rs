@@ -3,6 +3,7 @@
 mod app;
 mod docx;
 mod editor;
+mod fontpick;
 mod fonts;
 mod hwp;
 mod hwpx;

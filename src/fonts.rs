@@ -30,6 +30,8 @@ struct FaceInfo {
     index: u32,
     /// Lower-cased family names in every language the font gives.
     names: Vec<String>,
+    /// The name to show in menus, as the font writes it (Korean when it has one).
+    display: String,
     bold: bool,
     italic: bool,
 }
@@ -151,17 +153,29 @@ impl FontDb {
         self.faces.iter().any(|f| f.names.contains(&n))
     }
 
-    /// Family names for a font menu, sorted, Korean names when the font has them.
+    /// Family names for a font menu, sorted (Korean names first), as the fonts write them.
     pub fn families(&self) -> Vec<String> {
         let mut v: Vec<String> = Vec::new();
         for f in &self.faces {
-            if let Some(n) = f.names.iter().find(|n| n.chars().any(|c| crate::model::Script::of(c) == crate::model::Script::Hangul)).or(f.names.first()) {
+            if !v.iter().any(|n| n.eq_ignore_ascii_case(&f.display)) {
+                v.push(f.display.clone());
+            }
+        }
+        let korean = |n: &String| n.chars().any(|c| crate::model::Script::of(c) == crate::model::Script::Hangul);
+        v.sort_by(|a, b| korean(b).cmp(&korean(a)).then_with(|| a.to_lowercase().cmp(&b.to_lowercase())));
+        v
+    }
+
+    /// Every name (any language, lower case) of the family shown as `display`, for searching.
+    pub fn all_names(&self, display: &str) -> Vec<String> {
+        let mut v = Vec::new();
+        for f in self.faces.iter().filter(|f| f.display == display) {
+            for n in &f.names {
                 if !v.contains(n) {
                     v.push(n.clone());
                 }
             }
         }
-        v.sort();
         v
     }
 
@@ -311,6 +325,7 @@ fn scan_file(p: &Path, out: &mut Vec<FaceInfo>) -> std::io::Result<()> {
         let Some((no, nl)) = name else { continue };
         let nt = read_at(&mut f, no, nl.min(1 << 20))?;
         let (mut names, mut sub) = (Vec::new(), String::new());
+        let (mut hangul, mut typo, mut fam) = (None, None, None);
         let count = be16(&nt, 2) as usize;
         let store = be16(&nt, 4) as usize;
         for i in 0..count {
@@ -325,6 +340,15 @@ fn scan_file(p: &Path, out: &mut Vec<FaceInfo>) -> std::io::Result<()> {
             let s = String::from_utf16_lossy(&u);
             match id {
                 1 | 16 => {
+                    let o = s.trim().to_string();
+                    if o.is_empty() {
+                    } else if o.chars().any(|c| crate::model::Script::of(c) == crate::model::Script::Hangul) {
+                        hangul.get_or_insert(o.clone());
+                    } else if id == 16 {
+                        typo.get_or_insert(o.clone());
+                    } else {
+                        fam.get_or_insert(o.clone());
+                    }
                     let s = s.trim().to_lowercase();
                     if !s.is_empty() && !names.contains(&s) {
                         names.push(s);
@@ -344,7 +368,8 @@ fn scan_file(p: &Path, out: &mut Vec<FaceInfo>) -> std::io::Result<()> {
             }
         }
         if !names.is_empty() {
-            out.push(FaceInfo { path: p.to_path_buf(), index: index as u32, names, bold, italic });
+            let display = hangul.or(typo).or(fam).unwrap_or_else(|| names[0].clone());
+            out.push(FaceInfo { path: p.to_path_buf(), index: index as u32, names, display, bold, italic });
         }
     }
     Ok(())
