@@ -9,7 +9,7 @@ pub fn open(path: &Path) -> Result<Document, String> {
     let mut doc = match sniff(&bytes).or_else(|| Format::from_path(path)) {
         Some(Format::Hwpx) => crate::hwpx::read(&bytes)?,
         Some(Format::Hwp) => return Err("hwp 파일은 아직 열 수 없습니다".into()),
-        Some(Format::Docx) => return Err("docx 파일은 아직 열 수 없습니다".into()),
+        Some(Format::Docx) => crate::docx::read(&bytes)?,
         None => return Err("지원하지 않는 파일입니다 (hwp, hwpx, docx)".into()),
     };
     doc.path = Some(path.to_path_buf());
@@ -38,12 +38,13 @@ fn sniff(b: &[u8]) -> Option<Format> {
 
 /// Whether `path` is a type we can write.
 pub fn can_save(path: &Path) -> bool {
-    matches!(Format::from_path(path), Some(Format::Hwpx))
+    matches!(Format::from_path(path), Some(Format::Hwpx | Format::Docx))
 }
 
 pub fn save(doc: &Document, path: &Path) -> Result<(), String> {
     let bytes: Vec<u8> = match Format::from_path(path) {
         Some(Format::Hwpx) => return Err("hwpx 저장은 준비 중입니다".into()),
+        Some(Format::Docx) => crate::docx::write(doc)?,
         _ => return Err("hwpx 또는 docx로 저장할 수 있습니다".into()),
     };
     std::fs::write(path, bytes).map_err(|e| format!("{}: {e}", path.display()))
