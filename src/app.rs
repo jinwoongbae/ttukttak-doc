@@ -642,13 +642,15 @@ impl App {
                         None => ("", Color32::from_rgb(96, 104, 116)),
                     };
                     let faded = if active || resp.hovered() { 1.0 } else { 0.7 };
-                    p.rect_filled(badge, 4.0, col.gamma_multiply(faded));
                     if letter.is_empty() {
-                        let c = badge.center();
-                        let k = Stroke::new(1.3, Color32::WHITE);
-                        p.line_segment([c - egui::vec2(0.0, 4.0), c + egui::vec2(0.0, 4.0)], k);
-                        p.line_segment([c - egui::vec2(4.0, 0.0), c + egui::vec2(4.0, 0.0)], k);
+                        // A new document: a blank sheet with a folded corner.
+                        let o = badge.left_top();
+                        let pt = |x: f32, y: f32| o + egui::vec2(x, y);
+                        let k = Stroke::new(1.2, theme::TEXT_DIM.gamma_multiply(faded));
+                        p.add(egui::Shape::closed_line(vec![pt(3.0, 1.0), pt(10.0, 1.0), pt(13.5, 4.5), pt(13.5, 15.0), pt(3.0, 15.0)], k));
+                        p.add(egui::Shape::line(vec![pt(10.0, 1.0), pt(10.0, 4.5), pt(13.5, 4.5)], k));
                     } else {
+                        p.rect_filled(badge, 4.0, col.gamma_multiply(faded));
                         p.text(badge.center() + egui::vec2(0.0, 0.5), egui::Align2::CENTER_CENTER, letter, egui::FontId::proportional(10.5), Color32::WHITE);
                     }
                     // Name, cut with "…" when long.
@@ -688,14 +690,24 @@ impl App {
                         ui.painter().vline(x, rects[i].y_range().shrink(10.0), Stroke::new(1.0, theme::BORDER));
                     }
                 }
-                // New tab.
-                ui.add_space(4.0);
-                let (outer, resp) = ui.allocate_exact_size(egui::vec2(30.0, 34.0), Sense::click());
-                let r = Rect::from_center_size(outer.center(), egui::vec2(26.0, 26.0));
-                if resp.hovered() {
-                    ui.painter().rect_filled(r, 7.0, Color32::from_rgb(44, 48, 55));
-                }
-                icons::paint(ui.painter(), r.shrink(7.0), Icon::Plus, if resp.hovered() { Color32::WHITE } else { theme::TEXT_DIM }, theme::ACCENT);
+                // New tab: a button as tall as the tabs, its "+" drawn crisp.
+                ui.add_space(6.0);
+                let (outer, resp) = ui.allocate_exact_size(egui::vec2(34.0, 34.0), Sense::click());
+                let r = outer.shrink2(egui::vec2(3.0, 4.0));
+                let p = ui.painter();
+                let (fill, line, plus) = if resp.is_pointer_button_down_on() {
+                    (theme::ACCENT_DIM, theme::ACCENT, Color32::WHITE)
+                } else if resp.hovered() {
+                    (Color32::from_rgb(50, 55, 63), Color32::from_rgb(68, 74, 84), Color32::WHITE)
+                } else {
+                    (Color32::from_rgb(36, 40, 46), theme::BORDER, theme::TEXT)
+                };
+                p.rect_filled(r, 8.0, fill);
+                p.rect_stroke(r, 8.0, Stroke::new(1.0, line), egui::StrokeKind::Inside);
+                let c = r.center();
+                let k = Stroke::new(1.6, plus);
+                p.line_segment([c - egui::vec2(0.0, 5.5), c + egui::vec2(0.0, 5.5)], k);
+                p.line_segment([c - egui::vec2(5.5, 0.0), c + egui::vec2(5.5, 0.0)], k);
                 if resp.on_hover_text("새 문서 (Ctrl+N)").clicked() {
                     self.new_doc();
                 }
