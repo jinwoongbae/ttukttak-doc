@@ -7,11 +7,13 @@ mod fonts;
 mod hwp;
 mod hwpx;
 mod hwpx_write;
+mod icons;
 mod io;
 mod layout;
 mod model;
 mod pdf;
 mod render;
+mod theme;
 mod xml;
 
 use std::path::PathBuf;
@@ -53,7 +55,8 @@ fn main() {
         }
         return;
     }
-    let open = args.first().filter(|a| !a.starts_with("--")).map(PathBuf::from);
+    // The document is the first argument that is neither an option nor an option's value.
+    let open = args.iter().enumerate().find(|(i, a)| !a.starts_with("--") && (*i == 0 || !matches!(args[i - 1].as_str(), "--capture" | "--type"))).map(|(_, a)| PathBuf::from(a));
     let opt = |name: &str| args.iter().position(|a| a == name).and_then(|i| args.get(i + 1)).cloned();
     let capture = opt("--capture").map(PathBuf::from);
     let script = opt("--type");

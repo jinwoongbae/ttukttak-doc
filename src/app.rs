@@ -7,6 +7,8 @@ use eframe::egui::{self, Color32, Event, Key, Pos2, Rect, Sense, Stroke, Texture
 
 use crate::editor::{Editor, Pos};
 use crate::fonts::FontDb;
+use crate::icons::{self, Icon};
+use crate::theme;
 use crate::layout::{Layout, Layouter};
 use crate::model::*;
 use crate::render::Renderer;
@@ -55,7 +57,7 @@ pub struct App {
 impl App {
     pub fn new(cc: &eframe::CreationContext, path: Option<PathBuf>) -> App {
         let fonts = FontDb::system();
-        install_ui_font(&cc.egui_ctx, &fonts);
+        theme::apply(&cc.egui_ctx, &fonts);
         let families = fonts.families();
         let mut status = String::new();
         let doc = match path {
@@ -387,124 +389,282 @@ impl App {
     }
 
     fn toolbar(&mut self, ui: &mut egui::Ui) {
-        ui.horizontal_wrapped(|ui| {
-            if ui.button("새 문서").clicked() {
-                self.new_doc();
-            }
-            if ui.button("열기").on_hover_text("Ctrl+O").clicked() {
-                self.open_dialog();
-            }
-            if ui.button("저장").on_hover_text("Ctrl+S").clicked() {
-                self.save(false);
-            }
-            if ui.button("다른 이름으로").on_hover_text("Ctrl+Shift+S").clicked() {
-                self.save(true);
-            }
-            if ui.button("PDF").on_hover_text("PDF로 저장 (보내기·인쇄용)").clicked() {
-                self.export_pdf(false);
-            }
-            if ui.button("인쇄").on_hover_text("PDF로 만들어 열어 줍니다. 열린 창에서 인쇄하세요 (Ctrl+P)").clicked() {
-                self.export_pdf(true);
-            }
-            ui.separator();
-            if ui.button("↶").on_hover_text("되돌리기 Ctrl+Z").clicked() {
-                self.ed.undo();
-            }
-            if ui.button("↷").on_hover_text("다시 하기 Ctrl+Y").clicked() {
-                self.ed.redo();
-            }
-            ui.separator();
-            let cs = self.ed.doc.char_styles[self.ed.style_here()].clone();
-            let mut font = cs.font.clone();
-            egui::ComboBox::from_id_salt("font").width(130.0).selected_text(&font).height(400.0).show_ui(ui, |ui| {
-                for f in &self.families {
-                    ui.selectable_value(&mut font, f.clone(), f);
-                }
-            });
-            if font != cs.font {
-                self.ed.restyle(&|s| {
-                    s.font = font.clone();
-                    s.latin = font.clone();
+        ui.add_space(4.0);
+        egui::ScrollArea::horizontal().scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden).show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 2.0;
+                ui.add_space(4.0);
+                group(ui, "파일", |ui| {
+                    if tool_button(ui, Icon::New, "새 문서", "새 문서 (Ctrl+N)").clicked() {
+                        self.new_doc();
+                    }
+                    if tool_button(ui, Icon::Open, "열기", "열기 (Ctrl+O)\nhwp · hwpx · docx").clicked() {
+                        self.open_dialog();
+                    }
+                    if tool_button(ui, Icon::Save, "저장", "저장 (Ctrl+S)").clicked() {
+                        self.save(false);
+                    }
+                    if tool_button(ui, Icon::SaveAs, "다른 이름", "다른 이름으로 저장 (Ctrl+Shift+S)\nhwpx · docx").clicked() {
+                        self.save(true);
+                    }
+                    if tool_button(ui, Icon::Pdf, "PDF", "PDF로 저장 (보내기용)").clicked() {
+                        self.export_pdf(false);
+                    }
+                    if tool_button(ui, Icon::Print, "인쇄", "인쇄 (Ctrl+P)\nPDF로 만들어 열어 줍니다. 열린 창에서 인쇄하세요").clicked() {
+                        self.export_pdf(true);
+                    }
                 });
-            }
-            if self.size_text.is_empty() || !ui.memory(|m| m.has_focus(egui::Id::new("size"))) {
-                self.size_text = trim_num(cs.size);
-            }
-            let r = ui.add(egui::TextEdit::singleline(&mut self.size_text).id(egui::Id::new("size")).desired_width(36.0));
-            if r.lost_focus() {
-                if let Ok(v) = self.size_text.trim().parse::<f32>() {
+                group(ui, "편집", |ui| {
+                    if tool_button(ui, Icon::Undo, "되돌리기", "되돌리기 (Ctrl+Z)").clicked() {
+                        self.ed.undo();
+                    }
+                    if tool_button(ui, Icon::Redo, "다시", "다시 하기 (Ctrl+Y)").clicked() {
+                        self.ed.redo();
+                    }
+                    if tool_button(ui, Icon::Find, "찾기", "찾기·바꾸기 (Ctrl+F)").clicked() {
+                        self.open_find();
+                    }
+                });
+                group(ui, "글자", |ui| self.char_group(ui));
+                group(ui, "문단", |ui| self.para_group(ui));
+                group(ui, "넣기", |ui| self.insert_group(ui));
+            });
+        });
+    }
+
+    fn open_find(&mut self) {
+        if self.find.is_none() {
+            let sel = self.ed.selected_text();
+            self.find = Some((if sel.contains('\n') { String::new() } else { sel }, String::new()));
+        }
+        self.focus_find = true;
+    }
+
+    fn char_group(&mut self, ui: &mut egui::Ui) {
+        let cs = self.ed.doc.char_styles[self.ed.style_here()].clone();
+        ui.vertical(|ui| {
+            ui.spacing_mut().item_spacing.y = 4.0;
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 3.0;
+                let mut font = cs.font.clone();
+                egui::ComboBox::from_id_salt("font").width(150.0).selected_text(&font).height(420.0).show_ui(ui, |ui| {
+                    for f in &self.families {
+                        ui.selectable_value(&mut font, f.clone(), egui::RichText::new(f));
+                    }
+                })
+                .response
+                .on_hover_text("글꼴");
+                if font != cs.font {
+                    self.ed.restyle(&|s| {
+                        s.font = font.clone();
+                        s.latin = font.clone();
+                    });
+                }
+                if self.size_text.is_empty() || !ui.memory(|m| m.has_focus(egui::Id::new("size"))) {
+                    self.size_text = trim_num(cs.size);
+                }
+                let r = ui.add(egui::TextEdit::singleline(&mut self.size_text).id(egui::Id::new("size")).desired_width(34.0).horizontal_align(egui::Align::Center)).on_hover_text("글자 크기 (pt)");
+                if r.lost_focus()
+                    && let Ok(v) = self.size_text.trim().parse::<f32>()
+                {
                     let v = v.clamp(1.0, 400.0);
                     self.ed.restyle(&|s| s.size = v);
                 }
-            }
-            for (label, tip, get) in [
-                ("가", "진하게 Ctrl+B", (|s: &mut CharStyle| &mut s.bold) as fn(&mut CharStyle) -> &mut bool),
-                ("가", "기울임 Ctrl+I", |s: &mut CharStyle| &mut s.italic),
-                ("가", "밑줄 Ctrl+U", |s: &mut CharStyle| &mut s.underline),
-                ("가", "취소선", |s: &mut CharStyle| &mut s.strike),
-            ] {
-                let on = *get(&mut cs.clone());
-                let mut text = egui::RichText::new(label);
-                text = match tip.chars().next() {
-                    Some('진') => text.strong(),
-                    Some('기') => text.italics(),
-                    Some('밑') => text.underline(),
-                    _ => text.strikethrough(),
-                };
-                if ui.selectable_label(on, text).on_hover_text(tip).clicked() {
-                    self.toggle(get);
-                }
-            }
-            let mut c = Color32::from_rgb(cs.color.0, cs.color.1, cs.color.2);
-            if ui.color_edit_button_srgba(&mut c).on_hover_text("글자 색").changed() {
-                let col = Color(c.r(), c.g(), c.b());
-                self.ed.restyle(&|s| s.color = col);
-            }
-            ui.separator();
-            let ps = self.ed.doc.para_styles.get(self.ed.para_style_here()).cloned().unwrap_or_default();
-            for (a, label) in [(Align::Left, "왼쪽"), (Align::Center, "가운데"), (Align::Right, "오른쪽"), (Align::Justify, "양쪽")] {
-                if ui.selectable_label(ps.align == a, label).on_hover_text(format!("{label} 정렬")).clicked() {
-                    self.ed.restyle_paras(&|p| p.align = a);
-                }
-            }
-            ui.separator();
-            ui.menu_button("표", |ui| {
-                ui.horizontal(|ui| {
-                    ui.add(egui::DragValue::new(&mut self.new_table.0).range(1..=200).suffix(" 줄"));
-                    ui.label("×");
-                    ui.add(egui::DragValue::new(&mut self.new_table.1).range(1..=60).suffix(" 칸"));
-                    if ui.button("표 만들기").clicked() {
-                        self.ed.insert_table(self.new_table.0, self.new_table.1);
-                        self.after_edit();
-                        ui.close();
+                let sizes = [8.0, 9.0, 10.0, 11.0, 12.0, 14.0, 16.0, 18.0, 20.0, 24.0, 28.0, 32.0, 36.0, 48.0, 72.0];
+                let mut pick = None;
+                egui::ComboBox::from_id_salt("sizes").width(14.0).selected_text("").height(400.0).show_ui(ui, |ui| {
+                    for v in sizes {
+                        if ui.selectable_label((cs.size - v).abs() < 0.05, trim_num(v)).clicked() {
+                            pick = Some(v);
+                        }
                     }
                 });
-                ui.separator();
-                let inside = self.ed.in_table();
-                let mut act = |ui: &mut egui::Ui, label: &str, f: fn(&mut Editor)| {
-                    if ui.add_enabled(inside, egui::Button::new(label)).clicked() {
-                        f(&mut self.ed);
-                        self.scroll_to_caret = true;
-                        ui.close();
+                if small_button(ui, "가+", false, "글자 크게").clicked() {
+                    pick = Some(sizes.iter().copied().find(|v| *v > cs.size + 0.05).unwrap_or(cs.size + 10.0));
+                }
+                if small_button(ui, "가-", false, "글자 작게").clicked() {
+                    pick = Some(sizes.iter().rev().copied().find(|v| *v < cs.size - 0.05).unwrap_or((cs.size - 1.0).max(1.0)));
+                }
+                if let Some(v) = pick {
+                    self.ed.restyle(&|s| s.size = v);
+                }
+            });
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 3.0;
+                let toggles: [(&str, &str, fn(&mut CharStyle) -> &mut bool); 4] = [
+                    ("B", "진하게 (Ctrl+B)", |s| &mut s.bold),
+                    ("I", "기울임 (Ctrl+I)", |s| &mut s.italic),
+                    ("U", "밑줄 (Ctrl+U)", |s| &mut s.underline),
+                    ("S", "취소선", |s| &mut s.strike),
+                ];
+                for (label, tip, get) in toggles {
+                    let on = *get(&mut cs.clone());
+                    let mut t = egui::RichText::new(label).size(14.0);
+                    t = match label {
+                        "B" => t.strong(),
+                        "I" => t.italics(),
+                        "U" => t.underline(),
+                        _ => t.strikethrough(),
+                    };
+                    if small_button(ui, t, on, tip).clicked() {
+                        self.toggle(get);
                     }
+                }
+                ui.add_space(4.0);
+                let sup = cs.vert > 0;
+                let sub = cs.vert < 0;
+                if small_button(ui, egui::RichText::new("x²").size(13.0), sup, "위 첨자").clicked() {
+                    self.ed.restyle(&|s| s.vert = if sup { 0 } else { 1 });
+                }
+                if small_button(ui, egui::RichText::new("x₂").size(13.0), sub, "아래 첨자").clicked() {
+                    self.ed.restyle(&|s| s.vert = if sub { 0 } else { -1 });
+                }
+                ui.add_space(4.0);
+                let c = Color32::from_rgb(cs.color.0, cs.color.1, cs.color.2);
+                if let Some(col) = color_button(ui, "color", "가", c, "글자 색", false) {
+                    let col = col.unwrap_or(Color(0, 0, 0));
+                    self.ed.restyle(&|s| s.color = col);
+                }
+                let h = cs.highlight.map(|h| Color32::from_rgb(h.0, h.1, h.2)).unwrap_or(Color32::TRANSPARENT);
+                if let Some(col) = color_button(ui, "highlight", "가", h, "형광펜", true) {
+                    self.ed.restyle(&|s| s.highlight = col);
+                }
+            });
+        });
+    }
+
+    fn para_group(&mut self, ui: &mut egui::Ui) {
+        let ps = self.ed.doc.para_styles.get(self.ed.para_style_here()).cloned().unwrap_or_default();
+        ui.vertical(|ui| {
+            ui.spacing_mut().item_spacing.y = 4.0;
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 3.0;
+                for (a, icon, tip) in [(Align::Left, Icon::AlignLeft, "왼쪽 정렬"), (Align::Center, Icon::AlignCenter, "가운데 정렬"), (Align::Right, Icon::AlignRight, "오른쪽 정렬"), (Align::Justify, Icon::AlignJustify, "양쪽 정렬")] {
+                    if small_icon(ui, icon, ps.align == a, tip).clicked() {
+                        self.ed.restyle_paras(&|p| p.align = a);
+                    }
+                }
+            });
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 3.0;
+                let cur = match ps.line {
+                    LineSpacing::Percent(p) => format!("{}%", trim_num(p)),
+                    LineSpacing::Multiple(m) => format!("{}배", trim_num(m)),
+                    LineSpacing::Exactly(v) => format!("고정 {}pt", trim_num(v)),
+                    LineSpacing::AtLeast(v) => format!("최소 {}pt", trim_num(v)),
                 };
-                act(ui, "위에 줄 넣기", |e| e.add_row(false));
-                act(ui, "아래에 줄 넣기", |e| e.add_row(true));
-                act(ui, "왼쪽에 칸 넣기", |e| e.add_col(false));
-                act(ui, "오른쪽에 칸 넣기", |e| e.add_col(true));
-                ui.separator();
-                act(ui, "줄 지우기", |e| e.delete_row());
-                act(ui, "칸 지우기", |e| e.delete_col());
-                act(ui, "표 지우기", |e| e.delete_table());
+                let mut pick = None;
+                egui::ComboBox::from_id_salt("linesp").width(84.0).selected_text(format!("줄 {cur}")).show_ui(ui, |ui| {
+                    for p in [100.0, 130.0, 160.0, 180.0, 200.0, 250.0, 300.0] {
+                        if ui.selectable_label(matches!(ps.line, LineSpacing::Percent(x) if (x - p).abs() < 0.5), format!("{p}%")).clicked() {
+                            pick = Some(p);
+                        }
+                    }
+                })
+                .response
+                .on_hover_text("줄 간격");
+                if let Some(p) = pick {
+                    self.ed.restyle_paras(&|s| s.line = LineSpacing::Percent(p));
+                }
+                if small_icon(ui, Icon::Minus, false, "들여쓰기 줄이기").clicked() {
+                    self.ed.restyle_paras(&|s| s.left = (s.left - 10.0).max(0.0));
+                }
+                if small_icon(ui, Icon::Plus, false, "들여쓰기 늘리기").clicked() {
+                    self.ed.restyle_paras(&|s| s.left += 10.0);
+                }
+            });
+        });
+    }
+
+    fn insert_group(&mut self, ui: &mut egui::Ui) {
+        let resp = tool_button(ui, Icon::Table, "표", "표 만들기와 고치기");
+        egui::Popup::from_toggle_button_response(&resp).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
+            ui.set_min_width(220.0);
+            ui.label(egui::RichText::new("표 만들기").color(theme::TEXT_DIM).small());
+            // Hover a size on the grid, click to make it.
+            let (rows, cols) = (8usize, 10usize);
+            let cell = 18.0;
+            let (rect, gr) = ui.allocate_exact_size(egui::vec2(cols as f32 * cell, rows as f32 * cell), Sense::click());
+            let hover = gr.hover_pos().map(|p| (((p.y - rect.top()) / cell) as usize + 1, ((p.x - rect.left()) / cell) as usize + 1));
+            let p = ui.painter();
+            for r in 0..rows {
+                for c in 0..cols {
+                    let cr = Rect::from_min_size(rect.min + egui::vec2(c as f32 * cell, r as f32 * cell), egui::vec2(cell, cell)).shrink(1.5);
+                    let on = hover.is_some_and(|(hr, hc)| r < hr && c < hc);
+                    p.rect_filled(cr, 2.0, if on { theme::ACCENT_DIM } else { Color32::from_rgb(44, 48, 55) });
+                    p.rect_stroke(cr, 2.0, Stroke::new(1.0, if on { theme::ACCENT } else { theme::BORDER }), egui::StrokeKind::Inside);
+                }
+            }
+            let (hr, hc) = hover.map(|(r, c)| (r.min(rows), c.min(cols))).unwrap_or(self.new_table);
+            ui.label(format!("{hr} 줄 × {hc} 칸"));
+            if gr.clicked() {
+                self.ed.insert_table(hr, hc);
+                self.after_edit();
+                ui.close();
+            }
+            ui.horizontal(|ui| {
+                ui.add(egui::DragValue::new(&mut self.new_table.0).range(1..=200).suffix(" 줄"));
+                ui.label("×");
+                ui.add(egui::DragValue::new(&mut self.new_table.1).range(1..=60).suffix(" 칸"));
+                if ui.button("만들기").clicked() {
+                    self.ed.insert_table(self.new_table.0, self.new_table.1);
+                    self.after_edit();
+                    ui.close();
+                }
             });
             ui.separator();
-            if ui.button("−").on_hover_text("축소 Ctrl+-").clicked() {
-                self.zoom = (self.zoom / 1.1).max(0.25);
+            let inside = self.ed.in_table();
+            if !inside {
+                ui.label(egui::RichText::new("표 안을 누르면 줄·칸을 고칠 수 있습니다").color(theme::TEXT_DIM).small());
             }
-            ui.label(format!("{:.0}%", self.zoom * 100.0));
-            if ui.button("+").on_hover_text("확대 Ctrl++").clicked() {
-                self.zoom = (self.zoom * 1.1).min(5.0);
+            let mut act = |ui: &mut egui::Ui, label: &str, f: fn(&mut Editor)| {
+                if ui.add_enabled(inside, egui::Button::new(label).frame(false)).clicked() {
+                    f(&mut self.ed);
+                    self.scroll_to_caret = true;
+                    ui.close();
+                }
+            };
+            ui.columns(2, |c| {
+                act(&mut c[0], "위에 줄 넣기", |e| e.add_row(false));
+                act(&mut c[0], "아래에 줄 넣기", |e| e.add_row(true));
+                act(&mut c[0], "줄 지우기", |e| e.delete_row());
+                act(&mut c[1], "왼쪽에 칸 넣기", |e| e.add_col(false));
+                act(&mut c[1], "오른쪽에 칸 넣기", |e| e.add_col(true));
+                act(&mut c[1], "칸 지우기", |e| e.delete_col());
+            });
+            act(ui, "표 지우기", |e| e.delete_table());
+        });
+    }
+
+    fn status_bar(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 8.0;
+            let page = self.layout.caret(&self.ed.caret.path, self.ed.caret.off).map(|c| c.0 + 1).unwrap_or(1);
+            ui.label(egui::RichText::new(format!("{} / {}쪽", page, self.layout.pages.len())).color(theme::TEXT));
+            let fmt = self.ed.doc.path.as_ref().and_then(|p| p.extension()).map(|e| e.to_string_lossy().to_uppercase()).unwrap_or_else(|| "새 문서".into());
+            ui.label(egui::RichText::new(fmt).color(theme::TEXT_DIM));
+            if self.ed.dirty {
+                ui.label(egui::RichText::new("● 고침").color(theme::ACCENT)).on_hover_text("저장하지 않은 내용이 있습니다");
             }
+            if !self.status.is_empty() {
+                ui.label(egui::RichText::new(&self.status).color(theme::WARN));
+            }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.spacing_mut().item_spacing.x = 2.0;
+                if small_icon(ui, Icon::Plus, false, "확대 (Ctrl++)").clicked() {
+                    self.zoom = (self.zoom * 1.1).min(5.0);
+                }
+                let mut pct = self.zoom * 100.0;
+                if ui.add(egui::Slider::new(&mut pct, 25.0..=500.0).logarithmic(true).show_value(false).trailing_fill(true)).changed() {
+                    self.zoom = pct / 100.0;
+                }
+                if small_icon(ui, Icon::Minus, false, "축소 (Ctrl+-)").clicked() {
+                    self.zoom = (self.zoom / 1.1).max(0.25);
+                }
+                if ui.add(egui::Button::new(format!("{:.0}%", self.zoom * 100.0)).frame(false).min_size(egui::vec2(44.0, 0.0))).on_hover_text("100%로").clicked() {
+                    self.zoom = 1.0;
+                }
+            });
         });
     }
 
@@ -544,7 +704,9 @@ impl App {
                 if !r.intersects(clip) {
                     continue;
                 }
-                painter.rect_filled(r.translate(Vec2::new(2.0, 3.0)), 0.0, Color32::from_black_alpha(40));
+                for (k, a) in [(6.0, 14u8), (4.0, 22), (2.0, 34)] {
+                    painter.rect_filled(r.expand(k).translate(Vec2::new(0.0, k * 0.6)), k, Color32::from_black_alpha(a));
+                }
                 let want = s * ppp;
                 let stale = match &self.textures[i] {
                     Some(t) => t.version != self.laid.0 || (t.scale - want).abs() > 0.01 || t.version == 0,
@@ -636,8 +798,9 @@ impl App {
         let Some((mut q, mut r)) = self.find.clone() else { return };
         let mut close = false;
         ui.horizontal(|ui| {
-            ui.label("찾기");
-            let qe = ui.add(egui::TextEdit::singleline(&mut q).desired_width(180.0));
+            let ir = ui.allocate_exact_size(egui::vec2(18.0, 18.0), Sense::hover()).0;
+            icons::paint(ui.painter(), ir, Icon::Find, theme::TEXT_DIM, theme::ACCENT);
+            let qe = ui.add(egui::TextEdit::singleline(&mut q).desired_width(200.0).hint_text("찾을 말"));
             if self.focus_find {
                 qe.request_focus();
                 self.focus_find = false;
@@ -655,8 +818,7 @@ impl App {
                 }
             }
             ui.separator();
-            ui.label("바꾸기");
-            ui.add(egui::TextEdit::singleline(&mut r).desired_width(180.0));
+            ui.add(egui::TextEdit::singleline(&mut r).desired_width(200.0).hint_text("바꿀 말"));
             if ui.button("바꾸기").clicked() {
                 self.ed.replace_next(&q, &r);
                 self.scroll_to_caret = true;
@@ -718,24 +880,6 @@ fn skipped_message(d: &Document) -> String {
     format!("아직 그대로 보여주지 못하는 것: {}", v.join(", "))
 }
 
-fn install_ui_font(ctx: &egui::Context, fonts: &FontDb) {
-    let mut defs = egui::FontDefinitions::default();
-    for name in ["맑은 고딕", "나눔고딕", "noto sans kr", "굴림"] {
-        if let Some((path, index)) = fonts.file_of(name) {
-            if let Ok(bytes) = std::fs::read(&path) {
-                let mut fd = egui::FontData::from_owned(bytes);
-                fd.index = index;
-                defs.font_data.insert("korean".into(), fd.into());
-                for fam in [egui::FontFamily::Proportional, egui::FontFamily::Monospace] {
-                    defs.families.entry(fam).or_default().push("korean".into());
-                }
-                break;
-            }
-        }
-    }
-    ctx.set_fonts(defs);
-}
-
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
@@ -778,10 +922,9 @@ impl eframe::App for App {
             ctx.request_repaint();
         }
 
-        egui::Panel::top("toolbar").show(ui, |ui| {
-            ui.add_space(3.0);
+        egui::Panel::top("toolbar").frame(egui::Frame::new().fill(theme::PANEL).stroke(Stroke::new(1.0, theme::BORDER))).show(ui, |ui| {
             self.toolbar(ui);
-            ui.add_space(3.0);
+            ui.add_space(2.0);
         });
         // File shortcuts work wherever the focus is.
         if !ctx.memory(|m| m.has_focus(egui::Id::new("document"))) {
@@ -800,28 +943,25 @@ impl eframe::App for App {
             }
         }
         if self.find.is_some() {
-            egui::Panel::top("find").show(ui, |ui| self.find_bar(ui));
+            egui::Panel::top("find").frame(egui::Frame::new().fill(theme::PANEL_DARK).inner_margin(egui::Margin::symmetric(10, 6))).show(ui, |ui| self.find_bar(ui));
         }
-        egui::Panel::bottom("status").show(ui, |ui| {
-            ui.horizontal(|ui| {
-                let page = self.layout.caret(&self.ed.caret.path, self.ed.caret.off).map(|c| c.0 + 1).unwrap_or(1);
-                ui.label(format!("{} / {}쪽", page, self.layout.pages.len()));
-                ui.separator();
-                ui.label(&self.status);
-            });
-        });
+        egui::Panel::bottom("status").frame(egui::Frame::new().fill(theme::PANEL_DARK).inner_margin(egui::Margin::symmetric(10, 3))).show(ui, |ui| self.status_bar(ui));
         self.relayout();
         egui::CentralPanel::no_frame().show(ui, |ui| {
-            ui.painter().rect_filled(ui.max_rect(), 0.0, Color32::from_gray(225));
+            ui.painter().rect_filled(ui.max_rect(), 0.0, theme::DESK);
             self.pages(ui, &ctx);
         });
         self.relayout();
 
         if self.confirm_close {
             egui::Modal::new(egui::Id::new("close")).show(&ctx, |ui| {
-                ui.label("저장하지 않은 내용이 있습니다. 저장할까요?");
+                ui.set_width(320.0);
+                ui.label(egui::RichText::new("저장하지 않은 내용이 있습니다").heading().color(theme::TEXT));
+                ui.add_space(4.0);
+                ui.label(egui::RichText::new("닫기 전에 저장할까요?").color(theme::TEXT_DIM));
+                ui.add_space(10.0);
                 ui.horizontal(|ui| {
-                    if ui.button("저장").clicked() {
+                    if ui.add(egui::Button::new(egui::RichText::new("저장").color(Color32::WHITE)).fill(theme::ACCENT_DIM).stroke(Stroke::new(1.0, theme::ACCENT))).clicked() {
                         self.save(false);
                         if !self.ed.dirty {
                             self.allow_close = true;
@@ -840,4 +980,126 @@ impl eframe::App for App {
             });
         }
     }
+}
+
+/// A ribbon group: its tools, a caption underneath, a divider after.
+fn group(ui: &mut egui::Ui, title: &str, add: impl FnOnce(&mut egui::Ui)) {
+    ui.vertical(|ui| {
+        ui.spacing_mut().item_spacing.y = 0.0;
+        let row = ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 1.0;
+            ui.set_min_height(56.0);
+            add(ui);
+        });
+        let (r, _) = ui.allocate_exact_size(egui::vec2(row.response.rect.width(), 16.0), Sense::hover());
+        ui.painter().text(r.center(), egui::Align2::CENTER_CENTER, title, egui::FontId::proportional(11.0), theme::TEXT_DIM);
+    });
+    ui.add_space(5.0);
+    let (r, _) = ui.allocate_exact_size(egui::vec2(1.0, 66.0), Sense::hover());
+    ui.painter().vline(r.center().x, r.y_range(), Stroke::new(1.0, theme::BORDER));
+    ui.add_space(5.0);
+}
+
+/// Big icon-over-label button.
+fn tool_button(ui: &mut egui::Ui, icon: Icon, label: &str, tip: &str) -> egui::Response {
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(52.0, 56.0), Sense::click());
+    let p = ui.painter();
+    if resp.is_pointer_button_down_on() {
+        p.rect_filled(rect, 6.0, theme::ACCENT_DIM);
+    } else if resp.hovered() {
+        p.rect_filled(rect, 6.0, theme::HOVER);
+    }
+    let col = if resp.hovered() { Color32::from_rgb(240, 244, 250) } else { theme::TEXT };
+    let ir = Rect::from_center_size(egui::pos2(rect.center().x, rect.top() + 19.0), egui::vec2(24.0, 24.0));
+    icons::paint(p, ir, icon, col, theme::ACCENT);
+    p.text(egui::pos2(rect.center().x, rect.bottom() - 10.0), egui::Align2::CENTER_CENTER, label, egui::FontId::proportional(11.5), if resp.hovered() { theme::TEXT } else { theme::TEXT_DIM });
+    resp.on_hover_text(tip)
+}
+
+fn small_frame(ui: &egui::Ui, rect: Rect, resp: &egui::Response, on: bool) {
+    let p = ui.painter();
+    if on {
+        p.rect_filled(rect, 4.0, theme::ACCENT_DIM);
+        p.rect_stroke(rect, 4.0, Stroke::new(1.0, theme::ACCENT), egui::StrokeKind::Inside);
+    } else if resp.hovered() {
+        p.rect_filled(rect, 4.0, theme::HOVER);
+    }
+}
+
+/// Small square toggle with text.
+fn small_button(ui: &mut egui::Ui, text: impl Into<egui::WidgetText>, on: bool, tip: &str) -> egui::Response {
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(26.0, 24.0), Sense::click());
+    small_frame(ui, rect, &resp, on);
+    let galley = text.into().into_galley(ui, Some(egui::TextWrapMode::Extend), f32::INFINITY, egui::TextStyle::Button);
+    let col = if on || resp.hovered() { Color32::WHITE } else { theme::TEXT };
+    ui.painter().galley(rect.center() - galley.size() / 2.0, galley, col);
+    resp.on_hover_text(tip)
+}
+
+fn small_icon(ui: &mut egui::Ui, icon: Icon, on: bool, tip: &str) -> egui::Response {
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(26.0, 24.0), Sense::click());
+    small_frame(ui, rect, &resp, on);
+    let col = if on || resp.hovered() { Color32::WHITE } else { theme::TEXT };
+    icons::paint(ui.painter(), rect.shrink2(egui::vec2(6.0, 5.0)), icon, col, theme::ACCENT);
+    resp.on_hover_text(tip)
+}
+
+const PALETTE: [(u8, u8, u8); 20] = [
+    (0, 0, 0), (89, 89, 89), (128, 128, 128), (191, 191, 191), (255, 255, 255),
+    (192, 0, 0), (255, 0, 0), (255, 192, 0), (255, 255, 0), (146, 208, 80),
+    (0, 176, 80), (0, 176, 240), (0, 112, 192), (0, 32, 96), (112, 48, 160),
+    (255, 230, 153), (198, 239, 206), (189, 215, 238), (248, 203, 173), (217, 210, 233),
+];
+
+/// A letter over a colour bar that opens a palette. Returns `Some(None)` for "none".
+fn color_button(ui: &mut egui::Ui, id: &str, letter: &str, c: Color32, tip: &str, allow_none: bool) -> Option<Option<Color>> {
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(28.0, 24.0), Sense::click());
+    small_frame(ui, rect, &resp, false);
+    let p = ui.painter();
+    let mut ink = theme::TEXT;
+    if allow_none {
+        // Highlighter: the letter sits on the colour, like marked text.
+        let back = Rect::from_center_size(rect.center() - egui::vec2(0.0, 2.0), egui::vec2(16.0, 15.0));
+        let fill = if c == Color32::TRANSPARENT { Color32::from_rgb(255, 230, 0) } else { c };
+        p.rect_filled(back, 2.0, fill);
+        ink = Color32::BLACK;
+    }
+    p.text(rect.center() - egui::vec2(0.0, 3.0), egui::Align2::CENTER_CENTER, letter, egui::FontId::proportional(13.0), ink);
+    let bar = Rect::from_min_max(egui::pos2(rect.left() + 6.0, rect.bottom() - 5.0), egui::pos2(rect.right() - 6.0, rect.bottom() - 2.5));
+    if allow_none {
+    } else if c == Color32::TRANSPARENT {
+        p.rect_stroke(bar, 1.0, Stroke::new(1.0, theme::TEXT_DIM), egui::StrokeKind::Inside);
+    } else {
+        p.rect_filled(bar, 1.0, c);
+    }
+    let resp = resp.on_hover_text(tip);
+    let mut picked = None;
+    egui::Popup::from_toggle_button_response(&resp).id(egui::Id::new(id).with("pop")).show(|ui| {
+        ui.spacing_mut().item_spacing = egui::vec2(3.0, 3.0);
+        if allow_none && ui.button("없음").clicked() {
+            picked = Some(None);
+            ui.close();
+        }
+        for row in PALETTE.chunks(5) {
+            ui.horizontal(|ui| {
+                for &(r, g, b) in row {
+                    let (sr, sresp) = ui.allocate_exact_size(egui::vec2(20.0, 20.0), Sense::click());
+                    ui.painter().rect_filled(sr, 3.0, Color32::from_rgb(r, g, b));
+                    ui.painter().rect_stroke(sr, 3.0, Stroke::new(1.0, if sresp.hovered() { Color32::WHITE } else { Color32::from_black_alpha(120) }), egui::StrokeKind::Inside);
+                    if sresp.clicked() {
+                        picked = Some(Some(Color(r, g, b)));
+                        ui.close();
+                    }
+                }
+            });
+        }
+        let mut custom = if c == Color32::TRANSPARENT { Color32::YELLOW } else { c };
+        ui.horizontal(|ui| {
+            ui.label(egui::RichText::new("다른 색").small().color(theme::TEXT_DIM));
+            if ui.color_edit_button_srgba(&mut custom).changed() {
+                picked = Some(Some(Color(custom.r(), custom.g(), custom.b())));
+            }
+        });
+    });
+    picked
 }

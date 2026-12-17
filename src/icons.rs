@@ -1,0 +1,130 @@
+//! Toolbar icons drawn with the egui painter (crisp at any DPI, no image files).
+
+use eframe::egui::{Color32, Painter, Pos2, Rect, Shape, Stroke, StrokeKind, pos2, vec2};
+use std::f32::consts::{FRAC_PI_2, PI};
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Icon {
+    New,
+    Open,
+    Save,
+    SaveAs,
+    Pdf,
+    Print,
+    Undo,
+    Redo,
+    Find,
+    AlignLeft,
+    AlignCenter,
+    AlignRight,
+    AlignJustify,
+    Table,
+    Color,
+    Minus,
+    Plus,
+}
+
+/// Paint `icon` inside `r` (designed on a 24x24 grid). `accent` colours details.
+pub fn paint(p: &Painter, r: Rect, icon: Icon, color: Color32, accent: Color32) {
+    let s = r.width().min(r.height()) / 24.0;
+    let o = r.center() - vec2(12.0, 12.0) * s;
+    let at = |x: f32, y: f32| o + vec2(x, y) * s;
+    let st = Stroke::new(1.6 * s.max(0.75), color);
+    let thin = Stroke::new(1.1 * s.max(0.75), color.gamma_multiply(0.7));
+    let line = |a: Pos2, b: Pos2, k: Stroke| {
+        p.line_segment([a, b], k);
+    };
+    let poly = |pts: &[(f32, f32)], closed: bool, k: Stroke| {
+        let pts: Vec<Pos2> = pts.iter().map(|(x, y)| at(*x, *y)).collect();
+        p.add(if closed { Shape::closed_line(pts, k) } else { Shape::line(pts, k) });
+    };
+    let arrow_head = |tip: Pos2, dir: eframe::egui::Vec2, c: Color32| {
+        let d = dir.normalized() * 3.6 * s;
+        let n = vec2(-d.y, d.x) * 0.75;
+        p.add(Shape::convex_polygon(vec![tip, tip - d + n, tip - d - n], c, Stroke::NONE));
+    };
+    let page = || {
+        poly(&[(6.0, 3.0), (14.0, 3.0), (19.0, 8.0), (19.0, 21.0), (6.0, 21.0)], true, st);
+        poly(&[(14.0, 3.0), (14.0, 8.0), (19.0, 8.0)], false, thin);
+    };
+    let bars = |xs: [(f32, f32); 4]| {
+        for (i, (a, b)) in xs.iter().enumerate() {
+            let y = 6.0 + i as f32 * 4.0;
+            line(at(*a, y), at(*b, y), st);
+        }
+    };
+    match icon {
+        Icon::New => {
+            page();
+            line(at(12.5, 11.0), at(12.5, 18.0), Stroke::new(st.width, accent));
+            line(at(9.0, 14.5), at(16.0, 14.5), Stroke::new(st.width, accent));
+        }
+        Icon::Open => {
+            poly(&[(3.0, 6.0), (9.0, 6.0), (11.0, 8.0), (20.0, 8.0), (20.0, 19.0), (3.0, 19.0)], true, st);
+            line(at(3.0, 11.0), at(20.0, 11.0), st);
+        }
+        Icon::Save | Icon::SaveAs => {
+            poly(&[(4.0, 4.0), (17.0, 4.0), (20.0, 7.0), (20.0, 20.0), (4.0, 20.0)], true, st);
+            poly(&[(8.0, 4.0), (8.0, 9.0), (15.0, 9.0), (15.0, 4.0)], false, thin);
+            p.rect_stroke(Rect::from_min_max(at(7.5, 13.0), at(16.5, 20.0)), 0.0, thin, StrokeKind::Middle);
+            if icon == Icon::SaveAs {
+                let k = Stroke::new(st.width, accent);
+                line(at(14.0, 22.0), at(22.0, 14.0), k);
+                arrow_head(at(22.5, 13.5), vec2(1.0, -1.0), accent);
+            }
+        }
+        Icon::Pdf => {
+            page();
+            let band = Rect::from_min_max(at(3.0, 12.0), at(17.0, 18.0));
+            p.rect_filled(band, 1.5 * s, accent);
+            p.text(band.center(), eframe::egui::Align2::CENTER_CENTER, "PDF", eframe::egui::FontId::proportional(5.6 * s), Color32::WHITE);
+        }
+        Icon::Print => {
+            poly(&[(7.0, 9.0), (7.0, 3.0), (17.0, 3.0), (17.0, 9.0)], false, st);
+            p.rect_stroke(Rect::from_min_max(at(3.0, 9.0), at(21.0, 17.0)), 2.0 * s, st, StrokeKind::Middle);
+            poly(&[(7.0, 14.0), (17.0, 14.0), (17.0, 21.0), (7.0, 21.0)], true, st);
+            p.circle_filled(at(18.0, 12.0), 1.0 * s, accent);
+        }
+        Icon::Undo | Icon::Redo => {
+            let flip = icon == Icon::Redo;
+            let fx = |x: f32| if flip { 24.0 - x } else { x };
+            let pts: Vec<Pos2> = (0..=20)
+                .map(|i| {
+                    let a = -FRAC_PI_2 + PI * i as f32 / 20.0;
+                    at(fx(12.0 + 6.5 * a.cos()), 12.5 + 6.5 * a.sin())
+                })
+                .collect();
+            p.add(Shape::line(pts, st));
+            line(at(fx(12.0), 6.0), at(fx(7.0), 6.0), st);
+            line(at(fx(12.0), 19.0), at(fx(6.0), 19.0), st);
+            arrow_head(at(fx(4.5), 6.0), vec2(if flip { 1.0 } else { -1.0 }, 0.0), color);
+        }
+        Icon::Find => {
+            p.circle_stroke(at(10.0, 10.0), 6.0 * s, st);
+            line(at(14.5, 14.5), at(20.5, 20.5), Stroke::new(2.4 * s, accent));
+        }
+        Icon::AlignLeft => bars([(4.0, 20.0), (4.0, 14.0), (4.0, 18.0), (4.0, 12.0)]),
+        Icon::AlignCenter => bars([(4.0, 20.0), (7.0, 17.0), (5.0, 19.0), (8.0, 16.0)]),
+        Icon::AlignRight => bars([(4.0, 20.0), (10.0, 20.0), (6.0, 20.0), (12.0, 20.0)]),
+        Icon::AlignJustify => bars([(4.0, 20.0), (4.0, 20.0), (4.0, 20.0), (4.0, 14.0)]),
+        Icon::Table => {
+            let r = Rect::from_min_max(at(3.0, 4.0), at(21.0, 20.0));
+            p.rect_filled(Rect::from_min_max(at(3.0, 4.0), at(21.0, 9.0)), 0.0, accent.gamma_multiply(0.55));
+            p.rect_stroke(r, 1.5 * s, st, StrokeKind::Middle);
+            line(at(3.0, 9.0), at(21.0, 9.0), thin);
+            line(at(3.0, 14.5), at(21.0, 14.5), thin);
+            line(at(9.0, 4.0), at(9.0, 20.0), thin);
+            line(at(15.0, 4.0), at(15.0, 20.0), thin);
+        }
+        Icon::Color => {
+            // A "가" sits above the colour bar painted by the caller.
+            p.text(at(12.0, 10.0), eframe::egui::Align2::CENTER_CENTER, "가", eframe::egui::FontId::proportional(14.0 * s), color);
+        }
+        Icon::Minus => line(at(6.0, 12.0), at(18.0, 12.0), st),
+        Icon::Plus => {
+            line(at(12.0, 6.0), at(12.0, 18.0), st);
+            line(at(6.0, 12.0), at(18.0, 12.0), st);
+        }
+    }
+    let _ = pos2;
+}
