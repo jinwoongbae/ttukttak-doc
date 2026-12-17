@@ -1270,6 +1270,17 @@ fn skipped_message(d: &Document) -> String {
 }
 
 impl eframe::App for App {
+    /// `--capture` checks: TTDOC_POINTER=x,y puts the mouse there.
+    fn raw_input_hook(&mut self, _ctx: &egui::Context, raw: &mut egui::RawInput) {
+        if self.capture.is_some()
+            && let Ok(v) = std::env::var("TTDOC_POINTER")
+            && let Some((x, y)) = v.split_once(',')
+            && let (Ok(x), Ok(y)) = (x.parse::<f32>(), y.parse::<f32>())
+        {
+            raw.events.push(egui::Event::PointerMoved(egui::pos2(x, y)));
+        }
+    }
+
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
         storage.set_string("font_favorites", self.picker.saved());
     }
@@ -1301,6 +1312,11 @@ impl eframe::App for App {
             match std::env::var("TTDOC_SHOW").as_deref() {
                 Ok("fontwin") => self.picker.open_window(),
                 Ok("fontmenu") => egui::Popup::open_id(&ctx, egui::Id::new("font-menu")),
+                Ok("confirm") => {
+                    self.ed.insert("고친 내용");
+                    self.pending = Some(Pending::Close);
+                    self.confirm_close = true;
+                }
                 Ok("tabs") => {
                     for p in std::env::var("TTDOC_OPEN2").unwrap_or_default().split(';').filter(|p| !p.is_empty()) {
                         self.open(PathBuf::from(p));
@@ -1403,21 +1419,23 @@ impl eframe::App for App {
         if self.confirm_close {
             let what = format!("'{}'을(를) 닫기 전에 저장할까요?", Self::tab_name(&self.ed));
             let mut answer = None;
-            egui::Modal::new(egui::Id::new("close")).show(&ctx, |ui| {
-                ui.set_width(320.0);
+            egui::Modal::new(egui::Id::new("close")).frame(egui::Frame::new().fill(theme::PANEL).stroke(Stroke::new(1.0, theme::BORDER)).corner_radius(12).inner_margin(20)).show(&ctx, |ui| {
+                ui.set_width(340.0);
                 ui.label(egui::RichText::new("저장하지 않은 내용이 있습니다").heading().color(theme::TEXT));
                 ui.add_space(4.0);
                 ui.label(egui::RichText::new(what).color(theme::TEXT_DIM));
                 ui.add_space(10.0);
-                ui.horizontal(|ui| {
-                    if ui.add(egui::Button::new(egui::RichText::new("저장").color(Color32::WHITE)).fill(theme::ACCENT_DIM).stroke(Stroke::new(1.0, theme::ACCENT))).clicked() {
-                        answer = Some(1);
+                // Fixed-size buttons, right-aligned, so pointing at one doesn't shift the others.
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let size = egui::vec2(88.0, 30.0);
+                    if ui.add(egui::Button::new("취소").min_size(size)).clicked() || ui.input(|i| i.key_pressed(Key::Escape)) {
+                        answer = Some(0);
                     }
-                    if ui.button("저장 안 함").clicked() {
+                    if ui.add(egui::Button::new("저장 안 함").min_size(size)).clicked() {
                         answer = Some(2);
                     }
-                    if ui.button("취소").clicked() || ui.input(|i| i.key_pressed(Key::Escape)) {
-                        answer = Some(0);
+                    if ui.add(egui::Button::new(egui::RichText::new("저장").color(Color32::WHITE).strong()).fill(theme::ACCENT_DIM).stroke(Stroke::new(1.0, theme::ACCENT)).min_size(size)).clicked() {
+                        answer = Some(1);
                     }
                 });
             });
