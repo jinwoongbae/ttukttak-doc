@@ -61,6 +61,10 @@ pub struct App {
     confirm_close: bool,
     /// What to do once the "save first?" question is answered.
     pending: Option<Pending>,
+    /// The "save as which kind?" window is open.
+    choose_format: bool,
+    /// What waits for that save to finish (closing a tab or the window).
+    after_save: Option<Pending>,
     /// Give the document the keyboard on the next frame.
     want_focus: bool,
     /// Tell the input method to drop its composition (it was committed here).
@@ -128,6 +132,8 @@ impl App {
             dragging: false,
             confirm_close: false,
             pending: None,
+            choose_format: false,
+            after_save: None,
             want_focus: true,
             interrupt_ime: false,
             committed: None,
@@ -317,29 +323,128 @@ impl App {
         }
     }
 
+    /// Saves to the document's own file, or asks which kind of document to save as.
     fn save(&mut self, ask: bool) {
-        let mut path = self.ed.doc.path.clone();
-        if ask || path.is_none() || !crate::io::can_save(path.as_deref().unwrap()) {
-            let name = path.as_ref().and_then(|p| p.file_stem()).map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "새 문서".into());
-            let ext = match self.ed.doc.format {
-                Some(Format::Docx) => "docx",
-                _ => "hwpx",
-            };
-            path = rfd::FileDialog::new()
-                .set_file_name(format!("{name}.{ext}"))
-                .add_filter("한글 문서 (hwpx)", &["hwpx"])
-                .add_filter("워드 문서 (docx)", &["docx"])
-                .save_file();
+        match self.ed.doc.path.clone() {
+            Some(p) if !ask && crate::io::can_save(&p) => {
+                self.write_to(p);
+            }
+            _ => self.choose_format = true,
         }
-        let Some(p) = path else { return };
+    }
+
+    /// After the kind is chosen: the file dialog, then saving.
+    fn save_as_format(&mut self, fmt: Format) -> bool {
+        let (ext, label) = match fmt {
+            Format::Docx => ("docx", "워드 문서 (docx)"),
+            _ => ("hwpx", "한글 문서 (hwpx)"),
+        };
+        let stem = self.ed.doc.path.as_ref().and_then(|p| p.file_stem()).map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "새 문서".into());
+        let mut dlg = rfd::FileDialog::new().set_file_name(format!("{stem}.{ext}")).add_filter(label, &[ext]);
+        if let Some(dir) = self.ed.doc.path.as_ref().and_then(|p| p.parent()) {
+            dlg = dlg.set_directory(dir);
+        }
+        let Some(mut p) = dlg.save_file() else { return false };
+        // The chosen kind decides the ending, whatever was typed.
+        if p.extension().and_then(|e| e.to_str()).map(|e| e.to_lowercase()) != Some(ext.into()) {
+            let name = format!("{}.{ext}", p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default());
+            p.set_file_name(name);
+        }
+        self.write_to(p)
+    }
+
+    fn write_to(&mut self, p: PathBuf) -> bool {
         match crate::io::save(&self.ed.doc, &p) {
             Ok(()) => {
                 self.ed.doc.path = Some(p.clone());
                 self.ed.doc.format = Format::from_path(&p);
                 self.ed.saved();
                 self.status = format!("저장했습니다: {}", p.display());
+                true
             }
-            Err(e) => self.status = e,
+            Err(e) => {
+                self.status = e;
+                false
+            }
+        }
+    }
+
+    /// The "save as which kind?" window. Returns true when it saved.
+    fn format_window(&mut self, ctx: &egui::Context) {
+        if !self.choose_format {
+            return;
+        }
+        let current = match self.ed.doc.format {
+            Some(Format::Docx) => Format::Docx,
+            _ => Format::Hwpx,
+        };
+        // A new document has no kind yet: 한글 is offered as the default.
+        let tag = if self.ed.doc.format.is_none() { "기본" } else { "지금 형식" };
+        let mut pick = None;
+        let mut cancel = false;
+        egui::Modal::new(egui::Id::new("save-kind")).frame(egui::Frame::new().fill(theme::PANEL).stroke(Stroke::new(1.0, theme::BORDER)).corner_radius(12).inner_margin(20)).show(ctx, |ui| {
+            ui.set_width(452.0);
+            ui.label(egui::RichText::new("어떤 문서로 저장할까요?").heading().color(theme::TEXT));
+            ui.add_space(4.0);
+            ui.label(egui::RichText::new(format!("'{}'", Self::tab_name(&self.ed))).color(theme::TEXT_DIM));
+            ui.add_space(14.0);
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 12.0;
+                for (fmt, letter, col, title, ext, note) in [
+                    (Format::Hwpx, "한", Color32::from_rgb(28, 150, 190), "한글 문서", ".hwpx", "한글 2010 이후, 한컴오피스"),
+                    (Format::Docx, "W", Color32::from_rgb(52, 112, 220), "워드 문서", ".docx", "MS 워드, 구글 문서, 한컴오피스"),
+                ] {
+                    let (r, resp) = ui.allocate_exact_size(egui::vec2(220.0, 132.0), Sense::click());
+                    let p = ui.painter();
+                    let chosen = fmt == current;
+                    let bg = if resp.is_pointer_button_down_on() { theme::ACCENT_DIM } else if resp.hovered() { Color32::from_rgb(50, 55, 63) } else { Color32::from_rgb(40, 44, 51) };
+                    p.rect_filled(r, 10.0, bg);
+                    let stroke = if resp.hovered() { Stroke::new(2.0, theme::ACCENT) } else if chosen { Stroke::new(1.0, theme::ACCENT.gamma_multiply(0.6)) } else { Stroke::new(1.0, theme::BORDER) };
+                    p.rect_stroke(r, 10.0, stroke, egui::StrokeKind::Inside);
+                    let badge = Rect::from_min_size(r.min + egui::vec2(16.0, 16.0), egui::vec2(40.0, 40.0));
+                    p.rect_filled(badge, 9.0, col);
+                    p.text(badge.center() + egui::vec2(0.0, 1.0), egui::Align2::CENTER_CENTER, letter, egui::FontId::proportional(22.0), Color32::WHITE);
+                    p.text(egui::pos2(badge.right() + 12.0, badge.top() + 3.0), egui::Align2::LEFT_TOP, title, egui::FontId::proportional(16.0), Color32::WHITE);
+                    p.text(egui::pos2(badge.right() + 12.0, badge.bottom() - 2.0), egui::Align2::LEFT_BOTTOM, ext, egui::FontId::proportional(13.0), theme::TEXT_DIM);
+                    p.text(egui::pos2(r.left() + 16.0, r.bottom() - 40.0), egui::Align2::LEFT_CENTER, "여는 프로그램", egui::FontId::proportional(11.0), theme::TEXT_DIM);
+                    p.text(egui::pos2(r.left() + 16.0, r.bottom() - 22.0), egui::Align2::LEFT_CENTER, note, egui::FontId::proportional(12.0), theme::TEXT);
+                    if chosen {
+                        p.text(egui::pos2(r.right() - 14.0, r.top() + 14.0), egui::Align2::RIGHT_TOP, tag, egui::FontId::proportional(10.5), theme::ACCENT);
+                    }
+                    if resp.clicked() {
+                        pick = Some(fmt);
+                    }
+                }
+            });
+            ui.add_space(14.0);
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui.add(egui::Button::new("취소").min_size(egui::vec2(88.0, 30.0))).clicked() {
+                    cancel = true;
+                }
+                ui.label(egui::RichText::new(format!("Enter: {} 형식({})으로", tag.trim_end_matches(" 형식"), if current == Format::Docx { "워드" } else { "한글" })).small().color(theme::TEXT_DIM));
+            });
+        });
+        if ctx.input(|i| i.key_pressed(Key::Escape)) {
+            cancel = true;
+        }
+        if ctx.input(|i| i.key_pressed(Key::Enter)) {
+            pick = Some(current);
+        }
+        if let Some(fmt) = pick {
+            self.choose_format = false;
+            let saved = self.save_as_format(fmt);
+            // A close or tab close that waited for this save goes on.
+            if let Some(act) = self.after_save.take()
+                && saved
+                && !self.ed.dirty
+            {
+                self.run(act, Some(ctx));
+            }
+            self.want_focus = true;
+        } else if cancel {
+            self.choose_format = false;
+            self.after_save = None;
+            self.want_focus = true;
         }
     }
 
@@ -1175,7 +1280,7 @@ impl App {
             if resp.drag_stopped() {
                 self.dragging = false;
             }
-            if focused && !self.confirm_close && !self.picker.is_open() {
+            if focused && !self.confirm_close && !self.choose_format && !self.picker.is_open() {
                 self.handle_keys(ctx);
             }
         });
@@ -1317,6 +1422,10 @@ impl eframe::App for App {
                     self.pending = Some(Pending::Close);
                     self.confirm_close = true;
                 }
+                Ok("savekind") => {
+                    self.ed.insert("고친 내용");
+                    self.choose_format = true;
+                }
                 Ok("tabs") => {
                     for p in std::env::var("TTDOC_OPEN2").unwrap_or_default().split(';').filter(|p| !p.is_empty()) {
                         self.open(PathBuf::from(p));
@@ -1394,7 +1503,7 @@ impl eframe::App for App {
         // Toolbar buttons hand the keyboard back to the document, so the caret
         // stays and typing goes on (with the new size, bold and so on). Text
         // fields such as the size box keep it.
-        if self.doc_focus && !self.picker.is_open() && !self.confirm_close {
+        if self.doc_focus && !self.picker.is_open() && !self.confirm_close && !self.choose_format {
             let focused = ctx.memory(|m| m.focused());
             let typing_elsewhere = focused.is_some_and(|id| id != doc_id && egui::TextEdit::load_state(&ctx, id).is_some());
             if typing_elsewhere {
@@ -1416,6 +1525,7 @@ impl eframe::App for App {
         }
         self.relayout();
 
+        self.format_window(&ctx);
         if self.confirm_close {
             let what = format!("'{}'을(를) 닫기 전에 저장할까요?", Self::tab_name(&self.ed));
             let mut answer = None;
@@ -1443,8 +1553,10 @@ impl eframe::App for App {
                 Some(1) => {
                     self.save(false);
                     self.confirm_close = false;
-                    // Saving cancelled or failed: stay.
-                    if !self.ed.dirty {
+                    if self.choose_format {
+                        // A new document: the kind is asked first, then this goes on.
+                        self.after_save = self.pending.take();
+                    } else if !self.ed.dirty {
                         if let Some(act) = self.pending.take() {
                             self.run(act, Some(&ctx));
                         }
