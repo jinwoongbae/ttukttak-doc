@@ -65,6 +65,8 @@ pub struct App {
     pen_text: Option<Color>,
     pen_marker: Option<Color>,
     recent_colors: Vec<Color>,
+    /// Colours the user keeps ("내 색"), saved between runs.
+    my_colors: Vec<Color>,
     /// The "save as which kind?" window is open.
     choose_format: bool,
     /// What waits for that save to finish (closing a tab or the window).
@@ -139,7 +141,8 @@ impl App {
             choose_format: false,
             pen_text: Some(Color(255, 0, 0)),
             pen_marker: Some(Color(255, 255, 0)),
-            recent_colors: Vec::new(),
+            recent_colors: cc.storage.and_then(|st| st.get_string("recent_colors")).map(|v| parse_colors(&v)).unwrap_or_default(),
+            my_colors: cc.storage.and_then(|st| st.get_string("my_colors")).map(|v| parse_colors(&v)).unwrap_or_default(),
             after_save: None,
             want_focus: true,
             interrupt_ime: false,
@@ -1005,11 +1008,11 @@ impl App {
                     self.ed.restyle(&|s| s.vert = if sub { 0 } else { -1 });
                 }
                 ui.add_space(4.0);
-                if let Some(col) = color_button(ui, Ink::Text, &mut self.pen_text, &mut self.recent_colors, Some(cs.color), "글자 색") {
+                if let Some(col) = color_button(ui, Ink::Text, &mut self.pen_text, &mut self.recent_colors, &mut self.my_colors, Some(cs.color), "글자 색") {
                     let col = col.unwrap_or(Color(0, 0, 0));
                     self.ed.restyle(&|s| s.color = col);
                 }
-                if let Some(col) = color_button(ui, Ink::Marker, &mut self.pen_marker, &mut self.recent_colors, cs.highlight, "형광펜") {
+                if let Some(col) = color_button(ui, Ink::Marker, &mut self.pen_marker, &mut self.recent_colors, &mut self.my_colors, cs.highlight, "형광펜") {
                     self.ed.restyle(&|s| s.highlight = col);
                 }
             });
@@ -1393,6 +1396,8 @@ impl eframe::App for App {
 
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
         storage.set_string("font_favorites", self.picker.saved());
+        storage.set_string("my_colors", hex_list(&self.my_colors));
+        storage.set_string("recent_colors", hex_list(&self.recent_colors));
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
@@ -1432,6 +1437,11 @@ impl eframe::App for App {
                     self.choose_format = true;
                 }
                 Ok("colors") => egui::Popup::open_id(&ctx, egui::Id::new("ink-text").with("pop")),
+                Ok("mycolors") => {
+                    self.my_colors = parse_colors("C00000,2F5597,548235,BF9000,7030A0");
+                    egui::Popup::open_id(&ctx, egui::Id::new("ink-text").with("pop"));
+                    ctx.data_mut(|d| d.insert_temp(egui::Id::new("ink-text").with("more"), true));
+                }
                 Ok("colormore") => {
                     egui::Popup::open_id(&ctx, egui::Id::new("ink-text").with("pop"));
                     ctx.data_mut(|d| d.insert_temp(egui::Id::new("ink-text").with("more"), true));
@@ -1707,7 +1717,7 @@ fn section_title(ui: &mut egui::Ui, t: &str) {
 /// A split button as in Word: the letter puts on the pen's colour, the arrow
 /// opens the palette (whose pick becomes the pen). Returns the colour to put
 /// on, `Some(None)` meaning none.
-fn color_button(ui: &mut egui::Ui, kind: Ink, pen: &mut Option<Color>, recent: &mut Vec<Color>, current: Option<Color>, tip: &str) -> Option<Option<Color>> {
+fn color_button(ui: &mut egui::Ui, kind: Ink, pen: &mut Option<Color>, recent: &mut Vec<Color>, mine: &mut Vec<Color>, current: Option<Color>, tip: &str) -> Option<Option<Color>> {
     let id = egui::Id::new(match kind {
         Ink::Text => "ink-text",
         Ink::Marker => "ink-marker",
@@ -1838,6 +1848,63 @@ fn color_button(ui: &mut egui::Ui, kind: Ink, pen: &mut Option<Color>, recent: &
                 }
             }
         }
+        // 내 색: kept colours; the + tile keeps the colour in use, right-click removes.
+        section_title(ui, "내 색");
+        let keep = current.or(*pen);
+        let mut remove = None;
+        let mut add = false;
+        let tiles: Vec<Option<Color>> = mine.iter().map(|c| Some(*c)).chain(std::iter::once(None)).collect();
+        for row in tiles.chunks(10) {
+            ui.horizontal(|ui| {
+                for t in row {
+                    match t {
+                        Some(c) => {
+                            let k = (c.0, c.1, c.2);
+                            let (r, resp) = ui.allocate_exact_size(egui::vec2(sz, sz), Sense::click());
+                            let p = ui.painter();
+                            p.rect_filled(r, 3.0, Color32::from_rgb(c.0, c.1, c.2));
+                            p.rect_stroke(r, 3.0, Stroke::new(1.0, Color32::from_white_alpha(28)), egui::StrokeKind::Inside);
+                            if cur == Some(k) || resp.hovered() {
+                                p.rect_stroke(r.expand(2.0), 4.0, Stroke::new(1.5, if cur == Some(k) { theme::ACCENT } else { Color32::WHITE }), egui::StrokeKind::Inside);
+                            }
+                            let resp = resp.on_hover_text(format!("#{:02X}{:02X}{:02X}\n오른쪽 클릭: 내 색에서 빼기", c.0, c.1, c.2));
+                            if resp.clicked() {
+                                chosen = Some(Some(*c));
+                            }
+                            if resp.secondary_clicked() {
+                                remove = Some(*c);
+                            }
+                        }
+                        None => {
+                            let (r, resp) = ui.allocate_exact_size(egui::vec2(sz, sz), Sense::click());
+                            let p = ui.painter();
+                            let hot = resp.hovered();
+                            p.rect_stroke(r, 3.0, Stroke::new(1.0, if hot { theme::ACCENT } else { theme::TEXT_DIM }), egui::StrokeKind::Inside);
+                            let c = r.center();
+                            let st = Stroke::new(1.4, if hot { theme::ACCENT } else { theme::TEXT_DIM });
+                            p.line_segment([c - egui::vec2(4.0, 0.0), c + egui::vec2(4.0, 0.0)], st);
+                            p.line_segment([c - egui::vec2(0.0, 4.0), c + egui::vec2(0.0, 4.0)], st);
+                            let tip = match keep {
+                                Some(c) => format!("지금 색(#{:02X}{:02X}{:02X})을 내 색에 넣기", c.0, c.1, c.2),
+                                None => "넣을 색이 없습니다".into(),
+                            };
+                            if resp.on_hover_text(tip).clicked() {
+                                add = true;
+                            }
+                        }
+                    }
+                }
+            });
+        }
+        if mine.is_empty() {
+            ui.label(egui::RichText::new("+ 를 누르면 지금 색을 넣어 둡니다").size(11.0).color(theme::TEXT_DIM));
+        }
+        if let Some(c) = remove {
+            mine.retain(|m| *m != c);
+        }
+        if add && let Some(c) = keep {
+            keep_color(mine, c);
+        }
         if !recent.is_empty() {
             section_title(ui, "최근에 쓴 색");
             ui.horizontal(|ui| {
@@ -1873,8 +1940,10 @@ fn color_button(ui: &mut egui::Ui, kind: Ink, pen: &mut Option<Color>, recent: &
         }
         if more {
             let start = current.map(|c| Color32::from_rgb(c.0, c.1, c.2)).or(pen_col).unwrap_or(Color32::BLACK);
-            if let Some(c) = custom_color(ui, id.with("custom"), start) {
-                chosen = Some(Some(Color(c.r(), c.g(), c.b())));
+            match custom_color(ui, id.with("custom"), start) {
+                Some((c, false)) => chosen = Some(Some(Color(c.r(), c.g(), c.b()))),
+                Some((c, true)) => keep_color(mine, Color(c.r(), c.g(), c.b())),
+                None => {}
             }
         }
         if chosen.is_some() {
@@ -1899,7 +1968,7 @@ fn color_button(ui: &mut egui::Ui, kind: Ink, pen: &mut Option<Color>, recent: &
 /// A colour chooser: a saturation/brightness field, a hue bar, the old and
 /// new colour side by side, hex and R G B fields, and "적용". Returns the
 /// colour when 적용 is pressed.
-fn custom_color(ui: &mut egui::Ui, id: egui::Id, start: Color32) -> Option<Color32> {
+fn custom_color(ui: &mut egui::Ui, id: egui::Id, start: Color32) -> Option<(Color32, bool)> {
     use egui::ecolor::Hsva;
     let hsv_id = id.with("hsv");
     let hex_id = id.with("hex");
@@ -2016,10 +2085,41 @@ fn custom_color(ui: &mut egui::Ui, id: egui::Id, start: Color32) -> Option<Color
     }
     ui.data_mut(|d| d.insert_temp(hsv_id, hsv));
     ui.add_space(8.0);
-    let apply = ui.add_sized([w, 30.0], egui::Button::new(egui::RichText::new("이 색 적용").color(Color32::WHITE).strong()).fill(theme::ACCENT_DIM).stroke(Stroke::new(1.0, theme::ACCENT)));
-    if apply.clicked() {
-        ui.data_mut(|d| d.remove::<Hsva>(hsv_id));
-        return Some(col);
+    let mut out = None;
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 6.0;
+        let keep_w = 104.0;
+        if ui.add_sized([keep_w, 30.0], egui::Button::new("내 색에 넣기")).on_hover_text("이 색을 '내 색'에 넣어 두기").clicked() {
+            out = Some((col, true));
+        }
+        let apply = ui.add_sized([w - keep_w - 6.0, 30.0], egui::Button::new(egui::RichText::new("이 색 적용").color(Color32::WHITE).strong()).fill(theme::ACCENT_DIM).stroke(Stroke::new(1.0, theme::ACCENT)));
+        if apply.clicked() {
+            ui.data_mut(|d| d.remove::<Hsva>(hsv_id));
+            out = Some((col, false));
+        }
+    });
+    out
+}
+
+/// Puts a colour in "내 색" (once; at most 20, the oldest dropped).
+fn keep_color(mine: &mut Vec<Color>, c: Color) {
+    if !mine.contains(&c) {
+        mine.push(c);
+        if mine.len() > 20 {
+            mine.remove(0);
+        }
     }
-    None
+}
+
+fn hex_list(v: &[Color]) -> String {
+    v.iter().map(|c| format!("{:02X}{:02X}{:02X}", c.0, c.1, c.2)).collect::<Vec<_>>().join(",")
+}
+
+fn parse_colors(s: &str) -> Vec<Color> {
+    s.split(',')
+        .filter_map(|h| {
+            let v = u32::from_str_radix(h.trim().trim_start_matches('#'), 16).ok()?;
+            (h.trim().trim_start_matches('#').len() == 6).then(|| Color((v >> 16) as u8, (v >> 8) as u8, v as u8))
+        })
+        .collect()
 }
