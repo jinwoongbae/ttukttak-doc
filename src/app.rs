@@ -340,7 +340,11 @@ impl App {
                 self.ed.insert("\t");
                 self.after_edit();
             }
-            Key::A if cmd => self.ed.select_all(),
+            Key::A if cmd => {
+                // Selects everything but leaves the view where it is, as Hangul and Word do.
+                self.ed.select_all();
+                moved = false;
+            }
             Key::Z if cmd && sh => {
                 self.ed.redo();
             }
