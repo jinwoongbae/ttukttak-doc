@@ -605,44 +605,70 @@ impl App {
     fn tab_bar(&mut self, ui: &mut egui::Ui) {
         let mut switch = None;
         let mut close = None;
+        let n = self.tabs.len();
+        let hovered_tab = std::cell::Cell::new(None::<usize>);
         egui::ScrollArea::horizontal().scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden).show(ui, |ui| {
             ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 2.0;
-                ui.add_space(6.0);
-                for i in 0..self.tabs.len() {
-                    let (name, dirty, path) = match &self.tabs[i] {
-                        Some(t) => (Self::tab_name(&t.ed), t.ed.dirty, t.ed.doc.path.clone()),
-                        None => (Self::tab_name(&self.ed), self.ed.dirty, self.ed.doc.path.clone()),
+                ui.spacing_mut().item_spacing.x = 0.0;
+                ui.add_space(8.0);
+                let mut rects = Vec::new();
+                for i in 0..n {
+                    let (name, dirty, path, format) = match &self.tabs[i] {
+                        Some(t) => (Self::tab_name(&t.ed), t.ed.dirty, t.ed.doc.path.clone(), t.ed.doc.format),
+                        None => (Self::tab_name(&self.ed), self.ed.dirty, self.ed.doc.path.clone(), self.ed.doc.format),
                     };
                     let active = i == self.cur;
-                    let font = egui::FontId::proportional(12.5);
-                    let galley = ui.painter().layout_no_wrap(name.clone(), font, Color32::WHITE);
-                    let w = (galley.size().x + 46.0).clamp(110.0, 240.0);
-                    let (rect, resp) = ui.allocate_exact_size(egui::vec2(w, 30.0), Sense::click());
-                    let x_rect = Rect::from_center_size(egui::pos2(rect.right() - 16.0, rect.center().y), egui::vec2(18.0, 18.0));
+                    let (outer, resp) = ui.allocate_exact_size(egui::vec2(196.0, 34.0), Sense::click());
+                    rects.push(outer);
+                    let rect = outer.shrink2(egui::vec2(3.0, 4.0));
+                    if resp.hovered() {
+                        hovered_tab.set(Some(i));
+                    }
+                    let x_rect = Rect::from_center_size(egui::pos2(rect.right() - 15.0, rect.center().y), egui::vec2(18.0, 18.0));
                     let x_resp = ui.interact(x_rect, ui.scope_id().with(("tab-x", i)), Sense::click());
                     let p = ui.painter();
                     if active {
-                        p.rect_filled(rect, egui::CornerRadius { nw: 7, ne: 7, sw: 0, se: 0 }, theme::DESK);
-                        p.hline(rect.x_range().shrink(6.0), rect.top() + 0.5, Stroke::new(2.0, theme::ACCENT));
+                        p.rect_filled(rect.translate(egui::vec2(0.0, 1.0)), 8.0, Color32::from_black_alpha(60));
+                        p.rect_filled(rect, 8.0, Color32::from_rgb(50, 55, 63));
+                        p.rect_stroke(rect, 8.0, Stroke::new(1.0, Color32::from_rgb(68, 74, 84)), egui::StrokeKind::Inside);
                     } else if resp.hovered() {
-                        p.rect_filled(rect, egui::CornerRadius { nw: 7, ne: 7, sw: 0, se: 0 }, theme::HOVER);
+                        p.rect_filled(rect, 8.0, Color32::from_rgb(40, 44, 50));
                     }
+                    // File kind badge.
+                    let badge = Rect::from_center_size(egui::pos2(rect.left() + 17.0, rect.center().y), egui::vec2(16.0, 16.0));
+                    let (letter, col) = match format {
+                        Some(Format::Docx) => ("W", Color32::from_rgb(52, 112, 220)),
+                        Some(Format::Hwp | Format::Hwpx) => ("한", Color32::from_rgb(28, 150, 190)),
+                        None => ("", Color32::from_rgb(96, 104, 116)),
+                    };
+                    let faded = if active || resp.hovered() { 1.0 } else { 0.7 };
+                    p.rect_filled(badge, 4.0, col.gamma_multiply(faded));
+                    if letter.is_empty() {
+                        let c = badge.center();
+                        let k = Stroke::new(1.3, Color32::WHITE);
+                        p.line_segment([c - egui::vec2(0.0, 4.0), c + egui::vec2(0.0, 4.0)], k);
+                        p.line_segment([c - egui::vec2(4.0, 0.0), c + egui::vec2(4.0, 0.0)], k);
+                    } else {
+                        p.text(badge.center() + egui::vec2(0.0, 0.5), egui::Align2::CENTER_CENTER, letter, egui::FontId::proportional(10.5), Color32::WHITE);
+                    }
+                    // Name, cut with "…" when long.
                     let text_col = if active { Color32::WHITE } else if resp.hovered() { theme::TEXT } else { theme::TEXT_DIM };
-                    let text_rect = Rect::from_min_max(egui::pos2(rect.left() + 12.0, rect.top()), egui::pos2(rect.right() - 30.0, rect.bottom()));
-                    p.with_clip_rect(text_rect).galley(egui::pos2(text_rect.left(), rect.center().y - galley.size().y / 2.0), galley, text_col);
+                    let max_w = x_rect.left() - badge.right() - 12.0;
+                    let mut job = egui::text::LayoutJob::single_section(name.clone(), egui::TextFormat { font_id: egui::FontId::proportional(12.5), color: text_col, ..Default::default() });
+                    job.wrap = egui::text::TextWrapping { max_width: max_w, max_rows: 1, break_anywhere: true, overflow_character: Some('…') };
+                    let galley = ui.fonts_mut(|f| f.layout_job(job));
+                    p.galley(egui::pos2(badge.right() + 8.0, rect.center().y - galley.size().y / 2.0), galley, text_col);
                     // Close button; a dot instead while unsaved and not pointed at.
-                    let show_x = x_resp.hovered() || resp.hovered() || (active && !dirty);
-                    if dirty && !x_resp.hovered() && !resp.hovered() {
+                    if dirty && !resp.hovered() && !x_resp.hovered() {
                         p.circle_filled(x_rect.center(), 3.5, theme::ACCENT);
-                    } else if show_x {
+                    } else if active || resp.hovered() || x_resp.hovered() {
                         if x_resp.hovered() {
-                            p.rect_filled(x_rect, 4.0, Color32::from_rgb(80, 86, 96));
+                            p.circle_filled(x_rect.center(), 9.0, Color32::from_rgb(78, 84, 94));
                         }
                         let c = x_rect.center();
                         let k = Stroke::new(1.3, if x_resp.hovered() { Color32::WHITE } else { theme::TEXT_DIM });
-                        p.line_segment([c - egui::vec2(4.0, 4.0), c + egui::vec2(4.0, 4.0)], k);
-                        p.line_segment([c + egui::vec2(-4.0, 4.0), c + egui::vec2(4.0, -4.0)], k);
+                        p.line_segment([c - egui::vec2(3.5, 3.5), c + egui::vec2(3.5, 3.5)], k);
+                        p.line_segment([c + egui::vec2(-3.5, 3.5), c + egui::vec2(3.5, -3.5)], k);
                     }
                     if x_resp.clicked() || resp.middle_clicked() {
                         close = Some(i);
@@ -650,13 +676,24 @@ impl App {
                         switch = Some(i);
                     }
                     let tip = path.map(|p| p.display().to_string()).unwrap_or_else(|| "저장하지 않은 새 문서".into());
-                    resp.on_hover_text(if dirty { format!("{tip}\n(고친 내용 저장 안 함)") } else { tip });
+                    resp.on_hover_text(if dirty { format!("{tip}\n고친 내용을 아직 저장하지 않았습니다") } else { tip });
                     x_resp.on_hover_text("닫기 (Ctrl+W)");
                 }
+                // Thin dividers between tabs, hidden beside the active or pointed one.
+                let hov = hovered_tab.get();
+                for i in 1..n {
+                    let near = |j: usize| j == self.cur || Some(j) == hov;
+                    if !near(i) && !near(i - 1) {
+                        let x = rects[i].left();
+                        ui.painter().vline(x, rects[i].y_range().shrink(10.0), Stroke::new(1.0, theme::BORDER));
+                    }
+                }
                 // New tab.
-                let (r, resp) = ui.allocate_exact_size(egui::vec2(28.0, 28.0), Sense::click());
+                ui.add_space(4.0);
+                let (outer, resp) = ui.allocate_exact_size(egui::vec2(30.0, 34.0), Sense::click());
+                let r = Rect::from_center_size(outer.center(), egui::vec2(26.0, 26.0));
                 if resp.hovered() {
-                    ui.painter().rect_filled(r, 6.0, theme::HOVER);
+                    ui.painter().rect_filled(r, 7.0, Color32::from_rgb(44, 48, 55));
                 }
                 icons::paint(ui.painter(), r.shrink(7.0), Icon::Plus, if resp.hovered() { Color32::WHITE } else { theme::TEXT_DIM }, theme::ACCENT);
                 if resp.on_hover_text("새 문서 (Ctrl+N)").clicked() {
@@ -1299,7 +1336,7 @@ impl eframe::App for App {
             self.toolbar(ui);
             ui.add_space(2.0);
         });
-        egui::Panel::top("tabs").frame(egui::Frame::new().fill(theme::PANEL_DARK).inner_margin(egui::Margin { left: 0, right: 0, top: 5, bottom: 0 })).show(ui, |ui| self.tab_bar(ui));
+        egui::Panel::top("tabs").frame(egui::Frame::new().fill(theme::PANEL_DARK).stroke(Stroke::new(1.0, theme::BORDER)).inner_margin(egui::Margin::symmetric(0, 1))).show(ui, |ui| self.tab_bar(ui));
         // File shortcuts work wherever the focus is.
         if !ctx.memory(|m| m.has_focus(egui::Id::new("document"))) {
             let cmd = egui::Modifiers::COMMAND;
