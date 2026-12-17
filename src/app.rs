@@ -1,0 +1,709 @@
+//! The window: toolbar, pages, caret, and keyboard and mouse editing.
+
+use std::path::PathBuf;
+use std::time::Instant;
+
+use eframe::egui::{self, Color32, Event, Key, Pos2, Rect, Sense, Stroke, TextureHandle, Vec2};
+
+use crate::editor::{Editor, Pos};
+use crate::fonts::FontDb;
+use crate::layout::{Layout, Layouter};
+use crate::model::*;
+use crate::render::Renderer;
+
+const GAP: f32 = 16.0;
+/// Screen points per document point at 100 %.
+const PT: f32 = 96.0 / 72.0;
+
+struct PageTex {
+    tex: TextureHandle,
+    scale: f32,
+    version: u64,
+}
+
+pub struct App {
+    ed: Editor,
+    fonts: FontDb,
+    layout: Layout,
+    laid: (u64, String),
+    preedit: String,
+    renderer: Renderer,
+    textures: Vec<Option<PageTex>>,
+    zoom: f32,
+    status: String,
+    families: Vec<String>,
+    scroll_to_caret: bool,
+    blink: Instant,
+    goal_x: Option<f32>,
+    dragging: bool,
+    confirm_close: bool,
+    allow_close: bool,
+    /// Pages' top-left on screen in the last frame, for mouse hits.
+    page_rects: Vec<Rect>,
+    size_text: String,
+    /// `--capture`: save a frame here, then quit.
+    pub capture: Option<PathBuf>,
+    /// `--type`: text typed in at the start (for checking).
+    pub script: Option<String>,
+    frames: u32,
+}
+
+impl App {
+    pub fn new(cc: &eframe::CreationContext, path: Option<PathBuf>) -> App {
+        let fonts = FontDb::system();
+        install_ui_font(&cc.egui_ctx, &fonts);
+        let families = fonts.families();
+        let mut status = String::new();
+        let doc = match path {
+            Some(p) => match crate::io::open(&p) {
+                Ok(d) => {
+                    status = skipped_message(&d);
+                    d
+                }
+                Err(e) => {
+                    status = e;
+                    Document::blank()
+                }
+            },
+            None => Document::blank(),
+        };
+        let mut app = App {
+            ed: Editor::new(doc),
+            fonts,
+            layout: Layout::default(),
+            laid: (0, String::new()),
+            preedit: String::new(),
+            renderer: Renderer::default(),
+            textures: Vec::new(),
+            zoom: 1.0,
+            status,
+            families,
+            scroll_to_caret: false,
+            blink: Instant::now(),
+            goal_x: None,
+            dragging: false,
+            confirm_close: false,
+            allow_close: false,
+            page_rects: Vec::new(),
+            size_text: String::new(),
+            capture: None,
+            script: None,
+            frames: 0,
+        };
+        app.relayout();
+        app
+    }
+
+    fn relayout(&mut self) {
+        let key = (self.ed.version, self.preedit.clone());
+        if self.laid == key {
+            return;
+        }
+        self.layout = if self.preedit.is_empty() {
+            Layouter::run(&self.ed.doc, &mut self.fonts)
+        } else {
+            let d = self.ed.with_preedit(&self.preedit);
+            Layouter::run(&d, &mut self.fonts)
+        };
+        self.laid = key;
+        self.textures.resize_with(self.layout.pages.len(), || None);
+        for t in self.textures.iter_mut().flatten() {
+            t.version = 0;
+        }
+    }
+
+    fn open_dialog(&mut self) {
+        if let Some(p) = rfd::FileDialog::new().add_filter("문서", &["hwp", "hwpx", "docx"]).add_filter("모든 파일", &["*"]).pick_file() {
+            self.open(p);
+        }
+    }
+
+    fn open(&mut self, p: PathBuf) {
+        match crate::io::open(&p) {
+            Ok(d) => {
+                self.status = skipped_message(&d);
+                self.ed = Editor::new(d);
+                self.renderer = Renderer::default();
+                self.textures.clear();
+                self.laid = (0, String::new());
+                self.relayout();
+            }
+            Err(e) => self.status = e,
+        }
+    }
+
+    fn save(&mut self, ask: bool) {
+        let mut path = self.ed.doc.path.clone();
+        if ask || path.is_none() || !crate::io::can_save(path.as_deref().unwrap()) {
+            let name = path.as_ref().and_then(|p| p.file_stem()).map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "새 문서".into());
+            path = rfd::FileDialog::new()
+                .set_file_name(format!("{name}.hwpx"))
+                .add_filter("한글 문서 (hwpx)", &["hwpx"])
+                .add_filter("워드 문서 (docx)", &["docx"])
+                .save_file();
+        }
+        let Some(p) = path else { return };
+        match crate::io::save(&self.ed.doc, &p) {
+            Ok(()) => {
+                self.ed.doc.path = Some(p.clone());
+                self.ed.doc.format = Format::from_path(&p);
+                self.ed.saved();
+                self.status = format!("저장했습니다: {}", p.display());
+            }
+            Err(e) => self.status = e,
+        }
+    }
+
+    fn scale(&self) -> f32 {
+        self.zoom * PT
+    }
+
+    fn caret_screen(&self) -> Option<Rect> {
+        let (page, x, y, h) = self.layout.caret(&self.ed.caret.path, self.ed.caret.off + self.preedit.chars().count())?;
+        let r = self.page_rects.get(page)?;
+        let s = self.scale();
+        Some(Rect::from_min_size(r.min + Vec2::new(x * s, y * s), Vec2::new(1.5, h * s)))
+    }
+
+    fn vertical(&mut self, dir: i32, extend: bool) {
+        let Some(li) = self.layout.line_index(&self.ed.caret.path, self.ed.caret.off) else { return };
+        let line = &self.layout.lines[li];
+        let x = self.goal_x.unwrap_or_else(|| line.xs[(self.ed.caret.off - line.start).min(line.xs.len() - 1)]);
+        let ni = li as i64 + dir as i64;
+        if ni < 0 || ni as usize >= self.layout.lines.len() {
+            return;
+        }
+        let nl = &self.layout.lines[ni as usize];
+        let off = nl.offset_at(x);
+        let p = Pos { path: nl.path.clone(), off };
+        self.ed.set_caret(p, extend);
+        self.goal_x = Some(x);
+    }
+
+    fn line_edge(&mut self, end: bool, extend: bool) {
+        let Some(li) = self.layout.line_index(&self.ed.caret.path, self.ed.caret.off) else { return };
+        let l = &self.layout.lines[li];
+        let off = if end {
+            // Before the trailing space or break of a wrapped line.
+            let last = li + 1 < self.layout.lines.len() && self.layout.lines[li + 1].path == l.path;
+            if last { l.end.saturating_sub(1).max(l.start) } else { l.end }
+        } else {
+            l.start
+        };
+        let p = Pos { path: l.path.clone(), off };
+        self.ed.set_caret(p, extend);
+    }
+
+    fn handle_keys(&mut self, ctx: &egui::Context) {
+        let events = ctx.input(|i| i.events.clone());
+        for ev in events {
+            match ev {
+                Event::Text(t) => {
+                    if !self.preedit.is_empty() {
+                        continue;
+                    }
+                    self.ed.insert(&t);
+                    self.after_edit();
+                }
+                Event::Ime(egui::ImeEvent::Preedit { text, .. }) => {
+                    self.preedit = text;
+                    self.scroll_to_caret = true;
+                }
+                Event::Ime(egui::ImeEvent::Commit(t)) => {
+                    self.preedit.clear();
+                    self.ed.insert(&t);
+                    self.after_edit();
+                }
+                Event::Copy => {
+                    let t = self.ed.selected_text();
+                    if !t.is_empty() {
+                        ctx.copy_text(t);
+                    }
+                }
+                Event::Cut => {
+                    let t = self.ed.selected_text();
+                    if !t.is_empty() {
+                        ctx.copy_text(t);
+                        self.ed.delete_selection();
+                        self.after_edit();
+                    }
+                }
+                Event::Paste(t) => {
+                    self.ed.insert(&t.replace("\r\n", "\n"));
+                    self.after_edit();
+                }
+                Event::Key { key, pressed: true, modifiers, .. } => self.key(ctx, key, modifiers),
+                _ => {}
+            }
+        }
+    }
+
+    fn after_edit(&mut self) {
+        self.scroll_to_caret = true;
+        self.goal_x = None;
+        self.blink = Instant::now();
+    }
+
+    fn key(&mut self, ctx: &egui::Context, key: Key, m: egui::Modifiers) {
+        if !self.preedit.is_empty() {
+            return;
+        }
+        let cmd = m.command;
+        let sh = m.shift;
+        let mut moved = true;
+        match key {
+            Key::ArrowLeft => {
+                self.ed.left(sh);
+                self.goal_x = None;
+            }
+            Key::ArrowRight => {
+                self.ed.right(sh);
+                self.goal_x = None;
+            }
+            Key::ArrowUp => self.vertical(-1, sh),
+            Key::ArrowDown => self.vertical(1, sh),
+            Key::Home if cmd => {
+                let first = self.ed.paths().first().cloned();
+                if let Some(p) = first {
+                    self.ed.set_caret(Pos { path: p, off: 0 }, sh);
+                }
+            }
+            Key::End if cmd => {
+                let last = self.ed.paths().last().cloned();
+                if let Some(p) = last {
+                    let n = self.ed.doc.para(&p).map(Para::len).unwrap_or(0);
+                    self.ed.set_caret(Pos { path: p, off: n }, sh);
+                }
+            }
+            Key::Home => self.line_edge(false, sh),
+            Key::End => self.line_edge(true, sh),
+            Key::Enter => {
+                if sh {
+                    self.insert_run(RunKind::LineBreak);
+                } else {
+                    self.ed.newline();
+                }
+                self.after_edit();
+            }
+            Key::Backspace => {
+                self.ed.backspace();
+                self.after_edit();
+            }
+            Key::Delete => {
+                self.ed.delete();
+                self.after_edit();
+            }
+            Key::Tab => {
+                self.ed.insert("\t");
+                self.after_edit();
+            }
+            Key::A if cmd => self.ed.select_all(),
+            Key::Z if cmd && sh => {
+                self.ed.redo();
+            }
+            Key::Z if cmd => {
+                self.ed.undo();
+            }
+            Key::Y if cmd => {
+                self.ed.redo();
+            }
+            Key::B if cmd => self.toggle(|s| &mut s.bold),
+            Key::I if cmd => self.toggle(|s| &mut s.italic),
+            Key::U if cmd => self.toggle(|s| &mut s.underline),
+            Key::S if cmd => self.save(sh),
+            Key::O if cmd => self.open_dialog(),
+            Key::N if cmd => self.new_doc(),
+            Key::Plus | Key::Equals if cmd => self.zoom = (self.zoom * 1.1).min(5.0),
+            Key::Minus if cmd => self.zoom = (self.zoom / 1.1).max(0.25),
+            _ => moved = false,
+        }
+        if moved {
+            self.scroll_to_caret = true;
+            self.blink = Instant::now();
+        }
+        let _ = ctx;
+    }
+
+    fn insert_run(&mut self, kind: RunKind) {
+        // Through text insertion so the selection is replaced and undo works.
+        self.ed.insert("\u{1}");
+        let cs = self.ed.style_here();
+        let path = self.ed.caret.path.clone();
+        let off = self.ed.caret.off;
+        if let Some(p) = self.ed.doc.para_mut(&path) {
+            p.delete(off - 1, off);
+            p.insert_run(off - 1, Run { kind, cs });
+        }
+        self.ed.version += 1;
+    }
+
+    fn toggle(&mut self, f: fn(&mut CharStyle) -> &mut bool) {
+        let cur = *f(&mut self.ed.doc.char_styles[self.ed.style_here()].clone());
+        self.ed.restyle(&|s| *f(s) = !cur);
+    }
+
+    fn new_doc(&mut self) {
+        self.ed = Editor::new(Document::blank());
+        self.textures.clear();
+        self.laid = (0, String::new());
+        self.status.clear();
+        self.relayout();
+    }
+
+    fn toolbar(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal_wrapped(|ui| {
+            if ui.button("새 문서").clicked() {
+                self.new_doc();
+            }
+            if ui.button("열기").on_hover_text("Ctrl+O").clicked() {
+                self.open_dialog();
+            }
+            if ui.button("저장").on_hover_text("Ctrl+S").clicked() {
+                self.save(false);
+            }
+            if ui.button("다른 이름으로").on_hover_text("Ctrl+Shift+S").clicked() {
+                self.save(true);
+            }
+            ui.separator();
+            if ui.button("↶").on_hover_text("되돌리기 Ctrl+Z").clicked() {
+                self.ed.undo();
+            }
+            if ui.button("↷").on_hover_text("다시 하기 Ctrl+Y").clicked() {
+                self.ed.redo();
+            }
+            ui.separator();
+            let cs = self.ed.doc.char_styles[self.ed.style_here()].clone();
+            let mut font = cs.font.clone();
+            egui::ComboBox::from_id_salt("font").width(130.0).selected_text(&font).height(400.0).show_ui(ui, |ui| {
+                for f in &self.families {
+                    ui.selectable_value(&mut font, f.clone(), f);
+                }
+            });
+            if font != cs.font {
+                self.ed.restyle(&|s| {
+                    s.font = font.clone();
+                    s.latin = font.clone();
+                });
+            }
+            if self.size_text.is_empty() || !ui.memory(|m| m.has_focus(egui::Id::new("size"))) {
+                self.size_text = trim_num(cs.size);
+            }
+            let r = ui.add(egui::TextEdit::singleline(&mut self.size_text).id(egui::Id::new("size")).desired_width(36.0));
+            if r.lost_focus() {
+                if let Ok(v) = self.size_text.trim().parse::<f32>() {
+                    let v = v.clamp(1.0, 400.0);
+                    self.ed.restyle(&|s| s.size = v);
+                }
+            }
+            for (label, tip, get) in [
+                ("가", "진하게 Ctrl+B", (|s: &mut CharStyle| &mut s.bold) as fn(&mut CharStyle) -> &mut bool),
+                ("가", "기울임 Ctrl+I", |s: &mut CharStyle| &mut s.italic),
+                ("가", "밑줄 Ctrl+U", |s: &mut CharStyle| &mut s.underline),
+                ("가", "취소선", |s: &mut CharStyle| &mut s.strike),
+            ] {
+                let on = *get(&mut cs.clone());
+                let mut text = egui::RichText::new(label);
+                text = match tip.chars().next() {
+                    Some('진') => text.strong(),
+                    Some('기') => text.italics(),
+                    Some('밑') => text.underline(),
+                    _ => text.strikethrough(),
+                };
+                if ui.selectable_label(on, text).on_hover_text(tip).clicked() {
+                    self.toggle(get);
+                }
+            }
+            let mut c = Color32::from_rgb(cs.color.0, cs.color.1, cs.color.2);
+            if ui.color_edit_button_srgba(&mut c).on_hover_text("글자 색").changed() {
+                let col = Color(c.r(), c.g(), c.b());
+                self.ed.restyle(&|s| s.color = col);
+            }
+            ui.separator();
+            let ps = self.ed.doc.para_styles.get(self.ed.para_style_here()).cloned().unwrap_or_default();
+            for (a, label) in [(Align::Left, "왼쪽"), (Align::Center, "가운데"), (Align::Right, "오른쪽"), (Align::Justify, "양쪽")] {
+                if ui.selectable_label(ps.align == a, label).on_hover_text(format!("{label} 정렬")).clicked() {
+                    self.ed.restyle_paras(&|p| p.align = a);
+                }
+            }
+            ui.separator();
+            if ui.button("−").on_hover_text("축소 Ctrl+-").clicked() {
+                self.zoom = (self.zoom / 1.1).max(0.25);
+            }
+            ui.label(format!("{:.0}%", self.zoom * 100.0));
+            if ui.button("+").on_hover_text("확대 Ctrl++").clicked() {
+                self.zoom = (self.zoom * 1.1).min(5.0);
+            }
+        });
+    }
+
+    fn pages(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        let s = self.scale();
+        let total_h: f32 = self.layout.pages.iter().map(|p| p.height * s + GAP).sum::<f32>() + GAP;
+        let max_w = self.layout.pages.iter().map(|p| p.width * s).fold(0.0, f32::max) + 2.0 * GAP;
+        let id = egui::Id::new("document");
+        let caret_rect = self.caret_screen();
+        let mut scroll = egui::ScrollArea::both().auto_shrink([false, false]);
+        if self.scroll_to_caret {
+            // Done below with scroll_to_rect, once page rects are known.
+            scroll = scroll.animated(false);
+        }
+        scroll.show(ui, |ui| {
+            let avail = ui.available_width().max(max_w);
+            let (area, resp) = ui.allocate_exact_size(Vec2::new(avail, total_h), Sense::click_and_drag());
+            let resp = ui.interact(area, id, Sense::click_and_drag());
+            if resp.clicked() || resp.drag_started() {
+                resp.request_focus();
+            }
+            if resp.has_focus() {
+                ui.memory_mut(|m| m.set_focus_lock_filter(id, egui::EventFilter { tab: true, horizontal_arrows: true, vertical_arrows: true, escape: false }));
+            }
+            let painter = ui.painter_at(ui.clip_rect());
+            let mut y = area.top() + GAP;
+            self.page_rects.clear();
+            let ppp = ctx.pixels_per_point();
+            let clip = ui.clip_rect();
+            for (i, page) in self.layout.pages.iter().enumerate() {
+                let w = page.width * s;
+                let h = page.height * s;
+                let x = area.left() + (avail - w) / 2.0;
+                let r = Rect::from_min_size(Pos2::new(x, y), Vec2::new(w, h));
+                self.page_rects.push(r);
+                y += h + GAP;
+                if !r.intersects(clip) {
+                    continue;
+                }
+                painter.rect_filled(r.translate(Vec2::new(2.0, 3.0)), 0.0, Color32::from_black_alpha(40));
+                let want = s * ppp;
+                let stale = match &self.textures[i] {
+                    Some(t) => t.version != self.laid.0 || (t.scale - want).abs() > 0.01 || t.version == 0,
+                    None => true,
+                };
+                if stale {
+                    let pm = self.renderer.page(if self.preedit.is_empty() { &self.ed.doc } else { &self.ed.doc }, &self.fonts, page, want);
+                    let img = egui::ColorImage::from_rgba_premultiplied([pm.width() as usize, pm.height() as usize], pm.data());
+                    let tex = ctx.load_texture(format!("page{i}"), img, egui::TextureOptions::LINEAR);
+                    self.textures[i] = Some(PageTex { tex, scale: want, version: self.laid.0 });
+                }
+                if let Some(t) = &self.textures[i] {
+                    painter.image(t.tex.id(), r, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
+                }
+            }
+            // Selection highlight.
+            if let Some((a, b)) = self.ed.selection() {
+                let order: Vec<ParaPath> = self.ed.paths().to_vec();
+                let ia = order.iter().position(|p| *p == a.path).unwrap_or(0);
+                let ib = order.iter().position(|p| *p == b.path).unwrap_or(0);
+                for l in &self.layout.lines {
+                    let Some(pi) = order.iter().position(|p| *p == l.path) else { continue };
+                    if pi < ia || pi > ib {
+                        continue;
+                    }
+                    let from = if pi == ia { a.off.max(l.start) } else { l.start };
+                    let to = if pi == ib { b.off.min(l.end) } else { l.end };
+                    if from > to || (from == to && pi == ib) {
+                        continue;
+                    }
+                    let Some(pr) = self.page_rects.get(l.page) else { continue };
+                    let x1 = l.xs[from - l.start];
+                    let x2 = l.xs[(to - l.start).min(l.xs.len() - 1)] + if to == l.end && pi != ib { 4.0 } else { 0.0 };
+                    let rr = Rect::from_min_max(pr.min + Vec2::new(x1 * s, l.y * s), pr.min + Vec2::new(x2 * s, (l.y + l.h) * s));
+                    painter.rect_filled(rr, 0.0, Color32::from_rgba_unmultiplied(60, 120, 230, 70));
+                }
+            }
+            // Caret.
+            let focused = resp.has_focus();
+            if let Some(cr) = self.caret_screen() {
+                let on = (self.blink.elapsed().as_millis() / 530) % 2 == 0;
+                if focused && (on || !self.preedit.is_empty()) {
+                    painter.line_segment([cr.center_top(), cr.center_bottom()], Stroke::new(1.5, Color32::BLACK));
+                }
+                if focused {
+                    let to_global = ui.ctx().layer_transform_to_global(ui.layer_id()).unwrap_or_default();
+                    ui.output_mut(|o| {
+                        o.ime = Some(egui::output::IMEOutput { purpose: egui::IMEPurpose::Normal, rect: to_global * area, cursor_rect: to_global * cr, should_interrupt_composition: false });
+                    });
+                }
+                if self.scroll_to_caret {
+                    ui.scroll_to_rect(cr.expand(30.0), None);
+                    self.scroll_to_caret = false;
+                }
+            }
+            if focused {
+                ctx.request_repaint_after(std::time::Duration::from_millis(530));
+            }
+            // Mouse.
+            if let Some(pos) = resp.interact_pointer_pos() {
+                let shift = ui.input(|i| i.modifiers.shift);
+                if resp.drag_started() || resp.clicked() || (resp.dragged() && self.dragging) {
+                    if let Some((pi, pr)) = self.page_rects.iter().enumerate().min_by(|a, b| dist(a.1, pos).total_cmp(&dist(b.1, pos))) {
+                        let (x, yy) = ((pos.x - pr.left()) / s, (pos.y - pr.top()) / s);
+                        if let Some((path, off)) = self.layout.hit(pi, x, yy) {
+                            let extend = (resp.dragged() && !resp.drag_started()) || shift;
+                            self.ed.set_caret(Pos { path, off }, extend);
+                            self.goal_x = None;
+                            self.blink = Instant::now();
+                        }
+                    }
+                    self.dragging = resp.dragged() || resp.drag_started();
+                }
+                if resp.double_clicked() {
+                    self.select_word();
+                }
+            }
+            if resp.drag_stopped() {
+                self.dragging = false;
+            }
+            if focused {
+                self.handle_keys(ctx);
+            }
+        });
+        let _ = caret_rect;
+    }
+
+    fn select_word(&mut self) {
+        let Some(p) = self.ed.doc.para(&self.ed.caret.path) else { return };
+        let chars: Vec<char> = p.plain_text().chars().collect();
+        let off = self.ed.caret.off.min(chars.len());
+        let word = |c: char| c.is_alphanumeric();
+        let mut a = off;
+        while a > 0 && word(chars[a - 1]) {
+            a -= 1;
+        }
+        let mut b = off;
+        while b < chars.len() && word(chars[b]) {
+            b += 1;
+        }
+        let path = self.ed.caret.path.clone();
+        self.ed.set_caret(Pos { path: path.clone(), off: a }, false);
+        self.ed.set_caret(Pos { path, off: b }, true);
+    }
+
+    fn title(&self) -> String {
+        let name = self.ed.doc.path.as_ref().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "새 문서".into());
+        format!("{}{} — 뚝딱문서", if self.ed.dirty { "* " } else { "" }, name)
+    }
+}
+
+fn dist(r: &Rect, p: Pos2) -> f32 {
+    let dx = if p.x < r.left() { r.left() - p.x } else if p.x > r.right() { p.x - r.right() } else { 0.0 };
+    let dy = if p.y < r.top() { r.top() - p.y } else if p.y > r.bottom() { p.y - r.bottom() } else { 0.0 };
+    dx + dy
+}
+
+fn trim_num(v: f32) -> String {
+    let s = format!("{v:.1}");
+    s.trim_end_matches('0').trim_end_matches('.').to_string()
+}
+
+fn skipped_message(d: &Document) -> String {
+    if d.skipped.is_empty() {
+        return String::new();
+    }
+    let v: Vec<String> = d.skipped.iter().map(|(n, c)| format!("{n} {c}개")).collect();
+    format!("아직 그대로 보여주지 못하는 것: {}", v.join(", "))
+}
+
+fn install_ui_font(ctx: &egui::Context, fonts: &FontDb) {
+    let mut defs = egui::FontDefinitions::default();
+    for name in ["맑은 고딕", "나눔고딕", "noto sans kr", "굴림"] {
+        if let Some((path, index)) = fonts.file_of(name) {
+            if let Ok(bytes) = std::fs::read(&path) {
+                let mut fd = egui::FontData::from_owned(bytes);
+                fd.index = index;
+                defs.font_data.insert("korean".into(), fd.into());
+                for fam in [egui::FontFamily::Proportional, egui::FontFamily::Monospace] {
+                    defs.families.entry(fam).or_default().push("korean".into());
+                }
+                break;
+            }
+        }
+    }
+    ctx.set_fonts(defs);
+}
+
+impl eframe::App for App {
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        let ctx = ui.ctx().clone();
+        // Files dropped on the window.
+        let dropped: Vec<PathBuf> = ctx.input(|i| i.raw.dropped_files.iter().map(|f| f.path().to_path_buf()).filter(|p| !p.as_os_str().is_empty()).collect());
+        if let Some(p) = dropped.into_iter().next() {
+            self.open(p);
+        }
+        if ctx.input(|i| i.viewport().close_requested()) && self.ed.dirty && !self.allow_close {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            self.confirm_close = true;
+        }
+        ctx.send_viewport_cmd(egui::ViewportCommand::Title(self.title()));
+        self.frames += 1;
+        if self.frames == 3 {
+            if let Some(t) = self.script.take() {
+                for line in t.split("\\n") {
+                    if !self.ed.doc.para(&self.ed.caret.path).is_some_and(|p| p.is_empty()) {
+                        self.ed.newline();
+                    }
+                    self.ed.insert(line);
+                }
+                ctx.memory_mut(|m| m.request_focus(egui::Id::new("document")));
+            }
+        }
+        if let Some(out) = self.capture.clone() {
+            self.allow_close = true;
+            if self.frames == 20 {
+                let c2 = ctx.clone();
+                ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(egui::ScreenshotCallback::new(move |img| {
+                    let [w, h] = img.resolution();
+                    let bytes: Vec<u8> = img.pixels().iter().flat_map(|c| c.to_array()).collect();
+                    if let Some(buf) = image::RgbaImage::from_raw(w as u32, h as u32, bytes) {
+                        let _ = buf.save(&out);
+                    }
+                    c2.send_viewport_cmd(egui::ViewportCommand::Close);
+                    c2.request_repaint();
+                })));
+            }
+            ctx.request_repaint();
+        }
+
+        egui::Panel::top("toolbar").show(ui, |ui| {
+            ui.add_space(3.0);
+            self.toolbar(ui);
+            ui.add_space(3.0);
+        });
+        egui::Panel::bottom("status").show(ui, |ui| {
+            ui.horizontal(|ui| {
+                let page = self.layout.caret(&self.ed.caret.path, self.ed.caret.off).map(|c| c.0 + 1).unwrap_or(1);
+                ui.label(format!("{} / {}쪽", page, self.layout.pages.len()));
+                ui.separator();
+                ui.label(&self.status);
+            });
+        });
+        self.relayout();
+        egui::CentralPanel::no_frame().show(ui, |ui| {
+            ui.painter().rect_filled(ui.max_rect(), 0.0, Color32::from_gray(225));
+            self.pages(ui, &ctx);
+        });
+        self.relayout();
+
+        if self.confirm_close {
+            egui::Modal::new(egui::Id::new("close")).show(&ctx, |ui| {
+                ui.label("저장하지 않은 내용이 있습니다. 저장할까요?");
+                ui.horizontal(|ui| {
+                    if ui.button("저장").clicked() {
+                        self.save(false);
+                        if !self.ed.dirty {
+                            self.allow_close = true;
+                            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                        }
+                        self.confirm_close = false;
+                    }
+                    if ui.button("저장 안 함").clicked() {
+                        self.allow_close = true;
+                        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                    }
+                    if ui.button("취소").clicked() {
+                        self.confirm_close = false;
+                    }
+                });
+            });
+        }
+    }
+}

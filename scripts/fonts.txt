@@ -1,0 +1,47 @@
+# Fonts shipped with 뚝딱문서 (all SIL Open Font License 1.1): file, URL.
+# scripts/fetch_fonts.ps1 downloads them into third_party/fonts and checks
+# each against the SHA-256 in fonts.sha256.
+NanumGothic-Regular.ttf https://raw.githubusercontent.com/google/fonts/ff5f6bca9517e1875f133deba6cc680c1212a936/ofl/nanumgothic/NanumGothic-Regular.ttf
+NanumGothic-Bold.ttf https://raw.githubusercontent.com/google/fonts/ff5f6bca9517e1875f133deba6cc680c1212a936/ofl/nanumgothic/NanumGothic-Bold.ttf
+NanumGothic-ExtraBold.ttf https://raw.githubusercontent.com/google/fonts/ff5f6bca9517e1875f133deba6cc680c1212a936/ofl/nanumgothic/NanumGothic-ExtraBold.ttf
+NanumMyeongjo-Regular.ttf https://raw.githubusercontent.com/google/fonts/ff5f6bca9517e1875f133deba6cc680c1212a936/ofl/nanummyeongjo/NanumMyeongjo-Regular.ttf
+NanumMyeongjo-Bold.ttf https://raw.githubusercontent.com/google/fonts/ff5f6bca9517e1875f133deba6cc680c1212a936/ofl/nanummyeongjo/NanumMyeongjo-Bold.ttf
+NanumMyeongjo-ExtraBold.ttf https://raw.githubusercontent.com/google/fonts/ff5f6bca9517e1875f133deba6cc680c1212a936/ofl/nanummyeongjo/NanumMyeongjo-ExtraBold.ttf
+NanumGothicCoding-Regular.ttf https://raw.githubusercontent.com/google/fonts/ff5f6bca9517e1875f133deba6cc680c1212a936/ofl/nanumgothiccoding/NanumGothicCoding-Regular.ttf
+NanumGothicCoding-Bold.ttf https://raw.githubusercontent.com/google/fonts/ff5f6bca9517e1875f133deba6cc680c1212a936/ofl/nanumgothiccoding/NanumGothicCoding-Bold.ttf
+NanumPenScript-Regular.ttf https://raw.githubusercontent.com/google/fonts/ff5f6bca9517e1875f133deba6cc680c1212a936/ofl/nanumpenscript/NanumPenScript-Regular.ttf
+NotoSansKR-Regular.otf https://raw.githubusercontent.com/notofonts/noto-cjk/f8d157532fbfaeda587e826d4cd5b21a49186f7c/Sans/SubsetOTF/KR/NotoSansKR-Regular.otf
+NotoSansKR-Bold.otf https://raw.githubusercontent.com/notofonts/noto-cjk/f8d157532fbfaeda587e826d4cd5b21a49186f7c/Sans/SubsetOTF/KR/NotoSansKR-Bold.otf
+NotoSerifKR-Regular.otf https://raw.githubusercontent.com/notofonts/noto-cjk/f8d157532fbfaeda587e826d4cd5b21a49186f7c/Serif/SubsetOTF/KR/NotoSerifKR-Regular.otf
+NotoSerifKR-Bold.otf https://raw.githubusercontent.com/notofonts/noto-cjk/f8d157532fbfaeda587e826d4cd5b21a49186f7c/Serif/SubsetOTF/KR/NotoSerifKR-Bold.otf
+GowunBatang-Regular.ttf https://raw.githubusercontent.com/google/fonts/ff5f6bca9517e1875f133deba6cc680c1212a936/ofl/gowunbatang/GowunBatang-Regular.ttf
+GowunBatang-Bold.ttf https://raw.githubusercontent.com/google/fonts/ff5f6bca9517e1875f133deba6cc680c1212a936/ofl/gowunbatang/GowunBatang-Bold.ttf
+GowunDodum-Regular.ttf https://raw.githubusercontent.com/google/fonts/ff5f6bca9517e1875f133deba6cc680c1212a936/ofl/gowundodum/GowunDodum-Regular.ttf
+IBMPlexSansKR-Regular.ttf https://raw.githubusercontent.com/google/fonts/ff5f6bca9517e1875f133deba6cc680c1212a936/ofl/ibmplexsanskr/IBMPlexSansKR-Regular.ttf
+IBMPlexSansKR-Bold.ttf https://raw.githubusercontent.com/google/fonts/ff5f6bca9517e1875f133deba6cc680c1212a936/ofl/ibmplexsanskr/IBMPlexSansKR-Bold.ttf
+BlackHanSans-Regular.ttf https://raw.githubusercontent.com/google/fonts/ff5f6bca9517e1875f133deba6cc680c1212a936/ofl/blackhansans/BlackHanSans-Regular.ttf
+DoHyeon-Regular.ttf https://raw.githubusercontent.com/google/fonts/ff5f6bca9517e1875f133deba6cc680c1212a936/ofl/dohyeon/DoHyeon-Regular.ttf
+Carlito-Regular.ttf https://raw.githubusercontent.com/google/fonts/ff5f6bca9517e1875f133deba6cc680c1212a936/ofl/carlito/Carlito-Regular.ttf
+Carlito-Bold.ttf https://raw.githubusercontent.com/google/fonts/ff5f6bca9517e1875f133deba6cc680c1212a936/ofl/carlito/Carlito-Bold.ttf
+Carlito-Italic.ttf https://raw.githubusercontent.com/google/fonts/ff5f6bca9517e1875f133deba6cc680c1212a936/ofl/carlito/Carlito-Italic.ttf
+Carlito-BoldItalic.ttf https://raw.githubusercontent.com/google/fonts/ff5f6bca9517e1875f133deba6cc680c1212a936/ofl/carlito/Carlito-BoldItalic.ttf
+Caladea-Regular.ttf https://raw.githubusercontent.com/google/fonts/ff5f6bca9517e1875f133deba6cc680c1212a936/ofl/caladea/Caladea-Regular.ttf
+Caladea-Bold.ttf https://raw.githubusercontent.com/google/fonts/ff5f6bca9517e1875f133deba6cc680c1212a936/ofl/caladea/Caladea-Bold.ttf
+Caladea-Italic.ttf https://raw.githubusercontent.com/google/fonts/ff5f6bca9517e1875f133deba6cc680c1212a936/ofl/caladea/Caladea-Italic.ttf
+Caladea-BoldItalic.ttf https://raw.githubusercontent.com/google/fonts/ff5f6bca9517e1875f133deba6cc680c1212a936/ofl/caladea/Caladea-BoldItalic.ttf
+Tinos-Regular.ttf https://raw.githubusercontent.com/google/fonts/ff5f6bca9517e1875f133deba6cc680c1212a936/ofl/tinos/Tinos-Regular.ttf
+Tinos-Bold.ttf https://raw.githubusercontent.com/google/fonts/ff5f6bca9517e1875f133deba6cc680c1212a936/ofl/tinos/Tinos-Bold.ttf
+Tinos-Italic.ttf https://raw.githubusercontent.com/google/fonts/ff5f6bca9517e1875f133deba6cc680c1212a936/ofl/tinos/Tinos-Italic.ttf
+Tinos-BoldItalic.ttf https://raw.githubusercontent.com/google/fonts/ff5f6bca9517e1875f133deba6cc680c1212a936/ofl/tinos/Tinos-BoldItalic.ttf
+Cousine-Regular.ttf https://raw.githubusercontent.com/google/fonts/ff5f6bca9517e1875f133deba6cc680c1212a936/ofl/cousine/Cousine-Regular.ttf
+Cousine-Bold.ttf https://raw.githubusercontent.com/google/fonts/ff5f6bca9517e1875f133deba6cc680c1212a936/ofl/cousine/Cousine-Bold.ttf
+licenses/Nanum-OFL.txt https://raw.githubusercontent.com/google/fonts/ff5f6bca9517e1875f133deba6cc680c1212a936/ofl/nanumgothic/OFL.txt
+licenses/NotoCJK-LICENSE.txt https://raw.githubusercontent.com/notofonts/noto-cjk/f8d157532fbfaeda587e826d4cd5b21a49186f7c/Sans/LICENSE
+licenses/Gowun-OFL.txt https://raw.githubusercontent.com/google/fonts/ff5f6bca9517e1875f133deba6cc680c1212a936/ofl/gowunbatang/OFL.txt
+licenses/IBMPlexSansKR-OFL.txt https://raw.githubusercontent.com/google/fonts/ff5f6bca9517e1875f133deba6cc680c1212a936/ofl/ibmplexsanskr/OFL.txt
+licenses/BlackHanSans-OFL.txt https://raw.githubusercontent.com/google/fonts/ff5f6bca9517e1875f133deba6cc680c1212a936/ofl/blackhansans/OFL.txt
+licenses/DoHyeon-OFL.txt https://raw.githubusercontent.com/google/fonts/ff5f6bca9517e1875f133deba6cc680c1212a936/ofl/dohyeon/OFL.txt
+licenses/Carlito-OFL.txt https://raw.githubusercontent.com/google/fonts/ff5f6bca9517e1875f133deba6cc680c1212a936/ofl/carlito/OFL.txt
+licenses/Caladea-OFL.txt https://raw.githubusercontent.com/google/fonts/ff5f6bca9517e1875f133deba6cc680c1212a936/ofl/caladea/OFL.txt
+# Tinos-OFL.txt: made by fetch_fonts.ps1 from Tinos' own copyright line and the OFL text (the folder has none)
+licenses/Cousine-OFL.txt https://raw.githubusercontent.com/google/fonts/ff5f6bca9517e1875f133deba6cc680c1212a936/ofl/cousine/OFL.txt
