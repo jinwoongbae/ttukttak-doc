@@ -650,6 +650,18 @@ impl Editor {
         self.doc.sections[p[0]].page.text_width()
     }
 
+    /// Changes the paper and margins of the caret's section, or of every section.
+    pub fn set_page(&mut self, page: Page, all: bool) {
+        self.begin(false);
+        let here = self.caret.path.0[0];
+        for (i, sec) in self.doc.sections.iter_mut().enumerate() {
+            if all || i == here {
+                sec.page = page.clone();
+            }
+        }
+        self.changed();
+    }
+
     /// Starts a new page at the caret: what follows goes to the next page.
     /// Not inside a table; returns false there.
     pub fn page_break(&mut self) -> bool {
@@ -1010,6 +1022,26 @@ mod tests {
         // Not inside a table.
         e.insert_table(1, 1);
         assert!(!e.page_break());
+    }
+
+    #[test]
+    fn page_setup_survives_saving() {
+        let mut e = ed("여백");
+        let mm = 72.0 / 25.4;
+        let page = Page { width: 297.0 * mm, height: 210.0 * mm, left: 12.7 * mm, right: 12.7 * mm, top: 25.4 * mm, bottom: 25.4 * mm, header: 10.0 * mm, footer: 10.0 * mm };
+        e.set_page(page.clone(), true);
+        for ext in ["hwpx", "docx"] {
+            let path = std::env::temp_dir().join(format!("tt-page-test.{ext}"));
+            crate::io::save(&e.doc, &path).unwrap();
+            let d = crate::io::open(&path).unwrap();
+            let got = &d.sections[0].page;
+            for (a, b, what) in [(got.width, page.width, "width"), (got.height, page.height, "height"), (got.left, page.left, "left"), (got.right, page.right, "right"), (got.top, page.top, "top"), (got.bottom, page.bottom, "bottom")] {
+                assert!((a - b).abs() < 0.5, "{ext} {what}: {a} vs {b}");
+            }
+            let _ = std::fs::remove_file(path);
+        }
+        e.undo();
+        assert!((e.doc.sections[0].page.width - Page::default().width).abs() < 0.01 || e.doc.sections[0].page.width != page.width);
     }
 
     #[test]

@@ -70,6 +70,8 @@ pub struct App {
     /// The 특수 문자 panel's page and the symbols put in lately.
     symbol_tab: usize,
     recent_symbols: Vec<String>,
+    /// The 쪽 설정 window, while open.
+    page_dlg: Option<PageDlg>,
     /// The "save as which kind?" window is open.
     choose_format: bool,
     /// What waits for that save to finish (closing a tab or the window).
@@ -142,6 +144,7 @@ impl App {
             confirm_close: false,
             pending: None,
             choose_format: false,
+            page_dlg: None,
             symbol_tab: 0,
             recent_symbols: cc.storage.and_then(|st| st.get_string("recent_symbols")).map(|v| v.split('\u{1f}').filter(|x| !x.is_empty()).map(String::from).collect()).unwrap_or_default(),
             pen_text: Some(Color(255, 0, 0)),
@@ -688,6 +691,7 @@ impl App {
                 self.focus_find = true;
             }
             Key::O if cmd => self.open_dialog(),
+            Key::F7 => self.open_page_setup(),
             Key::N if cmd => self.new_doc(),
             Key::Plus | Key::Equals if cmd => self.zoom = (self.zoom * 1.1).min(5.0),
             Key::Minus if cmd => self.zoom = (self.zoom / 1.1).max(0.25),
@@ -901,6 +905,11 @@ impl App {
                 group(ui, "글자", |ui| self.char_group(ui));
                 group(ui, "문단", |ui| self.para_group(ui));
                 group(ui, "넣기", |ui| self.insert_group(ui));
+                group(ui, "쪽", |ui| {
+                    if tool_button(ui, Icon::PageSetup, "쪽 설정", "쪽 설정: 용지 크기, 방향, 여백 (F7)").clicked() {
+                        self.open_page_setup();
+                    }
+                });
             });
         });
     }
@@ -1219,6 +1228,115 @@ impl App {
         });
     }
 
+    fn open_page_setup(&mut self) {
+        let page = self.ed.doc.sections[self.ed.caret.path.0[0]].page.clone();
+        self.page_dlg = Some(PageDlg::from_page(&page));
+    }
+
+    /// The 쪽 설정 window: paper, direction, margins, with a preview.
+    fn page_window(&mut self, ctx: &egui::Context) {
+        let Some(mut d) = self.page_dlg.take() else { return };
+        let several = self.ed.doc.sections.len() > 1;
+        let mut done: Option<bool> = None;
+        egui::Modal::new(egui::Id::new("page-setup")).frame(egui::Frame::new().fill(theme::PANEL).stroke(Stroke::new(1.0, theme::BORDER)).corner_radius(12).inner_margin(20)).show(ctx, |ui| {
+            ui.set_width(520.0);
+            ui.label(egui::RichText::new("쪽 설정").heading().color(theme::TEXT));
+            ui.add_space(12.0);
+            ui.horizontal_top(|ui| {
+                ui.spacing_mut().item_spacing.x = 20.0;
+                page_preview(ui, &d);
+                ui.vertical(|ui| {
+                    ui.spacing_mut().item_spacing.y = 6.0;
+                    section_title(ui, "용지");
+                    ui.horizontal(|ui| {
+                        let name = d.paper_name();
+                        egui::ComboBox::from_id_salt("paper").width(150.0).selected_text(name.clone()).show_ui(ui, |ui| {
+                            for (n, w, h) in PAPERS {
+                                if ui.selectable_label(name == n, format!("{n}  ({} × {} mm)", trim_num(w), trim_num(h))).clicked() {
+                                    let land = d.w > d.h;
+                                    (d.w, d.h) = if land { (h, w) } else { (w, h) };
+                                }
+                            }
+                        });
+                        // 세로 / 가로 as a two-part switch.
+                        for (land, label) in [(false, "세로"), (true, "가로")] {
+                            let on = (d.w > d.h) == land;
+                            let (r, resp) = ui.allocate_exact_size(egui::vec2(48.0, 24.0), Sense::click());
+                            let p = ui.painter();
+                            p.rect_filled(r, 4.0, if on { theme::ACCENT_DIM } else if resp.hovered() { theme::HOVER } else { Color32::from_rgb(40, 44, 51) });
+                            if on {
+                                p.rect_stroke(r, 4.0, Stroke::new(1.0, theme::ACCENT), egui::StrokeKind::Inside);
+                            }
+                            p.text(r.center(), egui::Align2::CENTER_CENTER, label, egui::FontId::proportional(12.5), if on { Color32::WHITE } else { theme::TEXT });
+                            if resp.clicked() && !on {
+                                std::mem::swap(&mut d.w, &mut d.h);
+                            }
+                        }
+                    });
+                    ui.add_space(4.0);
+                    section_title(ui, "여백 (mm)");
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 4.0;
+                        for (name, m) in MARGIN_PRESETS {
+                            let on = d.margins() == m;
+                            let resp = ui.add(egui::Button::new(egui::RichText::new(name).size(12.0).color(if on { Color32::WHITE } else { theme::TEXT })).fill(if on { theme::ACCENT_DIM } else { Color32::from_rgb(40, 44, 51) }).stroke(Stroke::new(1.0, if on { theme::ACCENT } else { theme::BORDER })).min_size(egui::vec2(0.0, 24.0)));
+                            let resp = resp.on_hover_text(format!("위 {} · 아래 {} · 왼쪽 {} · 오른쪽 {}", trim_num(m[0]), trim_num(m[1]), trim_num(m[2]), trim_num(m[3])));
+                            if resp.clicked() {
+                                [d.top, d.bottom, d.left, d.right] = m;
+                            }
+                        }
+                    });
+                    egui::Grid::new("margins").num_columns(4).spacing(egui::vec2(8.0, 6.0)).show(ui, |ui| {
+                        let mut field = |ui: &mut egui::Ui, label: &str, v: &mut f32, max: f32| {
+                            ui.label(egui::RichText::new(label).color(theme::TEXT_DIM));
+                            ui.add_sized([64.0, 22.0], egui::DragValue::new(v).range(0.0..=max).speed(0.5).max_decimals(1));
+                        };
+                        field(ui, "위", &mut d.top, d.h * 0.4);
+                        field(ui, "아래", &mut d.bottom, d.h * 0.4);
+                        ui.end_row();
+                        field(ui, "왼쪽", &mut d.left, d.w * 0.4);
+                        field(ui, "오른쪽", &mut d.right, d.w * 0.4);
+                        ui.end_row();
+                        field(ui, "머리말", &mut d.header, d.h * 0.3);
+                        field(ui, "꼬리말", &mut d.footer, d.h * 0.3);
+                        ui.end_row();
+                    });
+                    if several {
+                        ui.add_space(4.0);
+                        ui.horizontal(|ui| {
+                            ui.radio_value(&mut d.all, false, "이 구역만");
+                            ui.radio_value(&mut d.all, true, "문서 전체");
+                        });
+                    }
+                });
+            });
+            ui.add_space(16.0);
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let size = egui::vec2(88.0, 30.0);
+                if ui.add(egui::Button::new("취소").min_size(size)).clicked() {
+                    done = Some(false);
+                }
+                if ui.add(egui::Button::new(egui::RichText::new("적용").color(Color32::WHITE).strong()).fill(theme::ACCENT_DIM).stroke(Stroke::new(1.0, theme::ACCENT)).min_size(size)).clicked() {
+                    done = Some(true);
+                }
+                ui.label(egui::RichText::new(format!("글 쓰는 폭 {} × {} mm", trim_num((d.w - d.left - d.right).max(0.0)), trim_num((d.h - d.top - d.bottom).max(0.0)))).size(11.5).color(theme::TEXT_DIM));
+            });
+        });
+        if ctx.input(|i| i.key_pressed(Key::Escape)) {
+            done = Some(false);
+        }
+        match done {
+            Some(true) => {
+                let page = d.to_page();
+                self.ed.set_page(page, d.all || !several);
+                self.after_edit();
+                self.want_focus = true;
+            }
+            Some(false) => self.want_focus = true,
+            None => self.page_dlg = Some(d),
+        }
+    }
+
     fn insert_picture(&mut self) {
         let Some(path) = rfd::FileDialog::new().add_filter("그림", &["png", "jpg", "jpeg", "bmp", "gif"]).pick_file() else { return };
         let bytes = match std::fs::read(&path) {
@@ -1438,7 +1556,7 @@ impl App {
             if resp.drag_stopped() {
                 self.dragging = false;
             }
-            if focused && !self.confirm_close && !self.choose_format && !self.picker.is_open() {
+            if focused && !self.confirm_close && !self.choose_format && self.page_dlg.is_none() && !self.picker.is_open() {
                 self.handle_keys(ctx);
             }
         });
@@ -1604,6 +1722,14 @@ impl eframe::App for App {
                     }
                 }
                 Ok("table") => egui::Popup::open_id(&ctx, egui::Id::new("table-menu")),
+                Ok("page") => self.open_page_setup(),
+                Ok("pageapply") => {
+                    self.ed.insert("가로 용지에 좁은 여백으로 바꾼 쪽입니다. ".repeat(12).as_str());
+                    let mut d = PageDlg::from_page(&self.ed.doc.sections[0].page);
+                    std::mem::swap(&mut d.w, &mut d.h);
+                    [d.top, d.bottom, d.left, d.right] = MARGIN_PRESETS[2].1;
+                    self.ed.set_page(d.to_page(), true);
+                }
                 Ok("symbols") => egui::Popup::open_id(&ctx, egui::Id::new("symbols")),
                 Ok("dates") => egui::Popup::open_id(&ctx, egui::Id::new("dates")),
                 Ok("colormore") => {
@@ -1688,7 +1814,7 @@ impl eframe::App for App {
         // Toolbar buttons hand the keyboard back to the document, so the caret
         // stays and typing goes on (with the new size, bold and so on). Text
         // fields such as the size box keep it.
-        if self.doc_focus && !self.picker.is_open() && !self.confirm_close && !self.choose_format {
+        if self.doc_focus && !self.picker.is_open() && !self.confirm_close && !self.choose_format && self.page_dlg.is_none() {
             let focused = ctx.memory(|m| m.focused());
             let typing_elsewhere = focused.is_some_and(|id| id != doc_id && egui::TextEdit::load_state(&ctx, id).is_some());
             if typing_elsewhere {
@@ -1711,6 +1837,7 @@ impl eframe::App for App {
         self.relayout();
 
         self.format_window(&ctx);
+        self.page_window(&ctx);
         if self.confirm_close {
             let what = format!("'{}'을(를) 닫기 전에 저장할까요?", Self::tab_name(&self.ed));
             let mut answer = None;
@@ -1804,7 +1931,7 @@ fn mini_button(ui: &mut egui::Ui, icon: Icon, label: &str, tip: &str) -> egui::R
 fn tool_button(ui: &mut egui::Ui, icon: Icon, label: &str, tip: &str) -> egui::Response {
     // As wide as its name needs, never narrower than 46, so short names sit closer.
     let text_w = ui.fonts_mut(|f| f.layout_no_wrap(label.to_string(), egui::FontId::proportional(11.5), Color32::WHITE).size().x);
-    let (rect, resp) = ui.allocate_exact_size(egui::vec2((text_w + 14.0).max(46.0).round(), 56.0), Sense::click());
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2((text_w + 10.0).max(42.0).round(), 56.0), Sense::click());
     let p = ui.painter();
     if resp.is_pointer_button_down_on() {
         p.rect_filled(rect, 6.0, theme::ACCENT_DIM);
@@ -2536,4 +2663,98 @@ fn date_panel(ui: &mut egui::Ui) -> Option<String> {
         }
     }
     out
+}
+
+const PAPERS: [(&str, f32, f32); 7] = [
+    ("A4", 210.0, 297.0),
+    ("A3", 297.0, 420.0),
+    ("A5", 148.0, 210.0),
+    ("B4", 257.0, 364.0),
+    ("B5", 182.0, 257.0),
+    ("레터", 215.9, 279.4),
+    ("리걸", 215.9, 355.6),
+];
+
+/// Margin presets: top, bottom, left, right in mm.
+const MARGIN_PRESETS: [(&str, [f32; 4]); 4] = [
+    ("한글 기본", [20.0, 15.0, 30.0, 30.0]),
+    ("워드 기본", [25.4, 25.4, 25.4, 25.4]),
+    ("좁게", [12.7, 12.7, 12.7, 12.7]),
+    ("넓게", [25.4, 25.4, 50.8, 50.8]),
+];
+
+/// The 쪽 설정 values being edited, in millimetres.
+#[derive(Clone)]
+struct PageDlg {
+    w: f32,
+    h: f32,
+    top: f32,
+    bottom: f32,
+    left: f32,
+    right: f32,
+    header: f32,
+    footer: f32,
+    all: bool,
+}
+
+const PT_PER_MM: f32 = 72.0 / 25.4;
+
+impl PageDlg {
+    fn from_page(p: &Page) -> Self {
+        let mm = |v: f32| (v / PT_PER_MM * 10.0).round() / 10.0;
+        PageDlg { w: mm(p.width), h: mm(p.height), top: mm(p.top), bottom: mm(p.bottom), left: mm(p.left), right: mm(p.right), header: mm(p.header), footer: mm(p.footer), all: true }
+    }
+
+    fn to_page(&self) -> Page {
+        // Leave at least 20 mm to write in, whatever was typed.
+        let fit = |a: f32, b: f32, room: f32| {
+            let over = (a + b - (room - 20.0)).max(0.0);
+            if over > 0.0 && a + b > 0.0 { (a - over * a / (a + b), b - over * b / (a + b)) } else { (a, b) }
+        };
+        let (left, right) = fit(self.left, self.right, self.w);
+        let (top, bottom) = fit(self.top, self.bottom, self.h);
+        Page {
+            width: self.w * PT_PER_MM,
+            height: self.h * PT_PER_MM,
+            left: left * PT_PER_MM,
+            right: right * PT_PER_MM,
+            top: top * PT_PER_MM,
+            bottom: bottom * PT_PER_MM,
+            header: self.header * PT_PER_MM,
+            footer: self.footer * PT_PER_MM,
+        }
+    }
+
+    fn margins(&self) -> [f32; 4] {
+        [self.top, self.bottom, self.left, self.right]
+    }
+
+    fn paper_name(&self) -> String {
+        let (a, b) = (self.w.min(self.h), self.w.max(self.h));
+        PAPERS.iter().find(|(_, w, h)| (w - a).abs() < 1.0 && (h - b).abs() < 1.0).map(|p| p.0.to_string()).unwrap_or_else(|| format!("사용자 정의 {} × {}", trim_num(self.w), trim_num(self.h)))
+    }
+}
+
+/// A small picture of the page: the paper, its margins, lines of text.
+fn page_preview(ui: &mut egui::Ui, d: &PageDlg) {
+    let (area, _) = ui.allocate_exact_size(egui::vec2(170.0, 230.0), Sense::hover());
+    let p = ui.painter();
+    p.rect_filled(area, 8.0, theme::PANEL_DARK);
+    let k = (150.0 / d.w).min(210.0 / d.h);
+    let paper = Rect::from_center_size(area.center(), egui::vec2(d.w * k, d.h * k));
+    p.rect_filled(paper.translate(egui::vec2(2.0, 3.0)), 1.0, Color32::from_black_alpha(90));
+    p.rect_filled(paper, 1.0, Color32::from_rgb(250, 250, 248));
+    let text = Rect::from_min_max(paper.min + egui::vec2(d.left * k, d.top * k), paper.max - egui::vec2(d.right * k, d.bottom * k));
+    if text.width() > 2.0 && text.height() > 2.0 {
+        p.rect_filled(text, 0.0, Color32::from_rgb(232, 245, 238));
+        let mut y = text.top() + 4.0;
+        let mut i = 0;
+        while y + 2.0 < text.bottom() - 2.0 {
+            let w = if i % 5 == 4 { 0.55 } else { 0.92 };
+            p.rect_filled(Rect::from_min_size(egui::pos2(text.left() + 3.0, y), egui::vec2((text.width() - 6.0) * w, 2.0)), 0.0, Color32::from_rgb(170, 180, 175));
+            y += 6.0;
+            i += 1;
+        }
+        p.rect_stroke(text, 0.0, Stroke::new(1.0, theme::ACCENT), egui::StrokeKind::Outside);
+    }
 }

@@ -28,6 +28,7 @@ pub enum Icon {
     PageBreak,
     Symbol,
     Date,
+    PageSetup,
 }
 
 /// Paint `icon` inside `r` (designed on a 24x24 grid). `accent` colours details.
@@ -181,6 +182,24 @@ pub fn paint(p: &Painter, r: Rect, icon: Icon, color: Color32, accent: Color32) 
                 p.rect_filled(Rect::from_center_size(at(x, y), vec2(2.2, 2.0) * s), 0.0, color);
             }
             p.rect_filled(Rect::from_center_size(at(16.5, 16.8), vec2(2.2, 2.0) * s), 0.0, accent);
+        }
+        Icon::PageSetup => {
+            // A sheet with its text area marked out by the margins.
+            poly(&[(5.0, 2.5), (19.0, 2.5), (19.0, 21.5), (5.0, 21.5)], true, st);
+            let k = Stroke::new(1.0 * s.max(0.75), accent);
+            let r = [(8.5, 6.0), (15.5, 6.0), (15.5, 18.0), (8.5, 18.0)];
+            for i in 0..4 {
+                let (a, b) = (r[i], r[(i + 1) % 4]);
+                // Dashed: three pieces per side.
+                for j in 0..3 {
+                    let t0 = j as f32 / 3.0 + 0.04;
+                    let t1 = t0 + 0.2;
+                    line(at(a.0 + (b.0 - a.0) * t0, a.1 + (b.1 - a.1) * t0), at(a.0 + (b.0 - a.0) * t1, a.1 + (b.1 - a.1) * t1), k);
+                }
+            }
+            line(at(10.0, 10.0), at(14.0, 10.0), thin);
+            line(at(10.0, 12.5), at(14.0, 12.5), thin);
+            line(at(10.0, 15.0), at(13.0, 15.0), thin);
         }
         Icon::Plus => plus(p, r.center(), (6.0 * s).max(5.0), 2.0, color),
     }
