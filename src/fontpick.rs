@@ -153,9 +153,9 @@ impl FontPicker {
     }
 
     /// The toolbar's font box: favourites and the document's fonts, plus "모든 글꼴…".
-    pub fn combo(&mut self, ui: &mut egui::Ui, fonts: &mut FontDb, current: &str, in_doc: &[String]) -> Option<String> {
+    pub fn combo(&mut self, ui: &mut egui::Ui, fonts: &mut FontDb, current: &str, in_doc: &[String], size: egui::Vec2) -> Option<String> {
         let mut picked = None;
-        let (rect, resp) = ui.allocate_exact_size(vec2(158.0, 24.0), Sense::click());
+        let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
         let v = ui.style().interact(&resp);
         ui.painter().rect(rect, 4.0, v.weak_bg_fill, v.bg_stroke, egui::StrokeKind::Inside);
         let text_rect = rect.shrink2(vec2(8.0, 0.0));

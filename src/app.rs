@@ -927,47 +927,27 @@ impl App {
 
     fn char_group(&mut self, ui: &mut egui::Ui) {
         let cs = self.ed.doc.char_styles[self.ed.style_here()].clone();
+        // Both rows are laid out on one grid so they start and end together:
+        // row 2 = B I U S | x² x₂ | 글자 색 형광펜, row 1 = 글꼴, 크기, 가+ 가-.
+        const SP: f32 = 2.0;
+        const GAP: f32 = 8.0;
+        let row2 = 6.0 * BTN.x + 3.0 * SP + GAP + SP + GAP + 2.0 * COLOR_W + SP;
+        let size_w = 54.0;
+        let font_w = row2 - size_w - 2.0 * BTN.x - 3.0 * SP;
         ui.vertical(|ui| {
             ui.spacing_mut().item_spacing.y = 4.0;
             ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 3.0;
+                ui.spacing_mut().item_spacing.x = SP;
                 let in_doc = self.doc_fonts();
-                if let Some(font) = self.picker.combo(ui, &mut self.fonts, &cs.font, &in_doc) {
+                if let Some(font) = self.picker.combo(ui, &mut self.fonts, &cs.font, &in_doc, egui::vec2(font_w, BTN.y)) {
                     self.set_font(font);
                 }
-                if !ui.memory(|m| m.has_focus(egui::Id::new("size"))) {
-                    self.size_text = trim_num(cs.size);
-                }
-                let r = ui.add(egui::TextEdit::singleline(&mut self.size_text).id(egui::Id::new("size")).desired_width(34.0).horizontal_align(egui::Align::Center)).on_hover_text("글자 크기 (pt)");
-                if r.lost_focus() {
-                    // Escape cancels; an unchanged number changes nothing.
-                    let escaped = ui.input(|i| i.key_pressed(Key::Escape));
-                    if let Ok(v) = self.size_text.trim().parse::<f32>()
-                        && !escaped
-                        && (v.clamp(1.0, 400.0) - cs.size).abs() > 0.001
-                    {
-                        let v = v.clamp(1.0, 400.0);
-                        self.ed.restyle(&|s| s.size = v);
-                    }
-                    self.size_text = trim_num(cs.size);
-                    // Back to typing in the document with the new size.
-                    if ui.input(|i| i.key_pressed(Key::Enter)) {
-                        ui.memory_mut(|m| m.request_focus(egui::Id::new("document")));
-                    }
-                }
                 let sizes = [8.0, 9.0, 10.0, 11.0, 12.0, 14.0, 16.0, 18.0, 20.0, 24.0, 28.0, 32.0, 36.0, 48.0, 72.0];
-                let mut pick = None;
-                egui::ComboBox::from_id_salt("sizes").width(14.0).selected_text("").height(400.0).show_ui(ui, |ui| {
-                    for v in sizes {
-                        if ui.selectable_label((cs.size - v).abs() < 0.05, trim_num(v)).clicked() {
-                            pick = Some(v);
-                        }
-                    }
-                });
-                if small_button(ui, "가+", false, "글자 크게").clicked() {
+                let mut pick = self.size_box(ui, &cs, &sizes, size_w);
+                if size_step_button(ui, true, "글자 크게").clicked() {
                     pick = Some(sizes.iter().copied().find(|v| *v > cs.size + 0.05).unwrap_or(cs.size + 10.0));
                 }
-                if small_button(ui, "가-", false, "글자 작게").clicked() {
+                if size_step_button(ui, false, "글자 작게").clicked() {
                     pick = Some(sizes.iter().rev().copied().find(|v| *v < cs.size - 0.05).unwrap_or((cs.size - 1.0).max(1.0)));
                 }
                 if let Some(v) = pick {
@@ -975,36 +955,29 @@ impl App {
                 }
             });
             ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 3.0;
-                let toggles: [(&str, &str, fn(&mut CharStyle) -> &mut bool); 4] = [
-                    ("B", "진하게 (Ctrl+B)", |s| &mut s.bold),
-                    ("I", "기울임 (Ctrl+I)", |s| &mut s.italic),
-                    ("U", "밑줄 (Ctrl+U)", |s| &mut s.underline),
-                    ("S", "취소선", |s| &mut s.strike),
+                ui.spacing_mut().item_spacing.x = SP;
+                let toggles: [(Deco, &str, fn(&mut CharStyle) -> &mut bool); 4] = [
+                    (Deco::Bold, "진하게 (Ctrl+B)", |s| &mut s.bold),
+                    (Deco::Italic, "기울임 (Ctrl+I)", |s| &mut s.italic),
+                    (Deco::Underline, "밑줄 (Ctrl+U)", |s| &mut s.underline),
+                    (Deco::Strike, "취소선", |s| &mut s.strike),
                 ];
-                for (label, tip, get) in toggles {
+                for (deco, tip, get) in toggles {
                     let on = *get(&mut cs.clone());
-                    let mut t = egui::RichText::new(label).size(14.0);
-                    t = match label {
-                        "B" => t.strong(),
-                        "I" => t.italics(),
-                        "U" => t.underline(),
-                        _ => t.strikethrough(),
-                    };
-                    if small_button(ui, t, on, tip).clicked() {
+                    if deco_button(ui, deco, on, tip).clicked() {
                         self.toggle(get);
                     }
                 }
-                ui.add_space(4.0);
+                ui.add_space(GAP);
                 let sup = cs.vert > 0;
                 let sub = cs.vert < 0;
-                if small_button(ui, egui::RichText::new("x²").size(13.0), sup, "위 첨자").clicked() {
+                if deco_button(ui, Deco::Sup, sup, "위 첨자").clicked() {
                     self.ed.restyle(&|s| s.vert = if sup { 0 } else { 1 });
                 }
-                if small_button(ui, egui::RichText::new("x₂").size(13.0), sub, "아래 첨자").clicked() {
+                if deco_button(ui, Deco::Sub, sub, "아래 첨자").clicked() {
                     self.ed.restyle(&|s| s.vert = if sub { 0 } else { -1 });
                 }
-                ui.add_space(4.0);
+                ui.add_space(GAP);
                 if let Some(col) = color_button(ui, Ink::Text, &mut self.pen_text, &mut self.recent_colors, &mut self.my_colors, Some(cs.color), "글자 색") {
                     let col = col.unwrap_or(Color(0, 0, 0));
                     self.ed.restyle(&|s| s.color = col);
@@ -1014,6 +987,74 @@ impl App {
                 }
             });
         });
+    }
+
+    /// The size field and its list as one box: type a number, or ▾ for the list.
+    fn size_box(&mut self, ui: &mut egui::Ui, cs: &CharStyle, sizes: &[f32], w: f32) -> Option<f32> {
+        let (rect, _) = ui.allocate_exact_size(egui::vec2(w, BTN.y), Sense::hover());
+        let arrow = Rect::from_min_max(egui::pos2(rect.right() - 18.0, rect.top()), rect.max);
+        let field = Rect::from_min_max(rect.min, egui::pos2(arrow.left(), rect.bottom()));
+        let arrow_resp = ui.interact(arrow, egui::Id::new("size-arrow"), Sense::click());
+        let editing = ui.memory(|m| m.has_focus(egui::Id::new("size")));
+        let open = egui::Popup::is_id_open(ui.ctx(), egui::Id::new("size-list"));
+        let p = ui.painter();
+        let field_hot = ui.rect_contains_pointer(field);
+        p.rect_filled(rect, 4.0, if editing { theme::PANEL_DARK } else { ui.visuals().widgets.inactive.weak_bg_fill });
+        let edge = if editing { theme::ACCENT } else if field_hot || arrow_resp.hovered() || open { Color32::from_rgb(72, 78, 88) } else { Color32::TRANSPARENT };
+        p.rect_stroke(rect, 4.0, Stroke::new(1.0, edge), egui::StrokeKind::Inside);
+        if arrow_resp.hovered() || open {
+            p.rect_filled(arrow.shrink(1.0), egui::CornerRadius { nw: 0, sw: 0, ne: 3, se: 3 }, theme::HOVER);
+        }
+        p.vline(arrow.left(), rect.y_range().shrink(5.0), Stroke::new(1.0, Color32::from_rgb(64, 70, 80)));
+        let c = arrow.center();
+        p.add(egui::Shape::convex_polygon(vec![c + egui::vec2(-4.0, -2.0), c + egui::vec2(4.0, -2.0), c + egui::vec2(0.0, 3.0)], if arrow_resp.hovered() || open { Color32::WHITE } else { theme::TEXT_DIM }, Stroke::NONE));
+        if !editing {
+            self.size_text = trim_num(cs.size);
+        }
+        // Its own child area, so the field can't take more room than the box gives it.
+        let line = Rect::from_center_size(field.center() - egui::vec2(0.0, 4.0), egui::vec2(field.width() - 4.0, 18.0));
+        let mut child = ui.new_child(egui::UiBuilder::new().max_rect(line).layout(egui::Layout::left_to_right(egui::Align::Center)));
+        let r = child
+            .add(egui::TextEdit::singleline(&mut self.size_text).id(egui::Id::new("size")).frame(egui::Frame::NONE).margin(egui::Margin::ZERO).desired_width(line.width()).horizontal_align(egui::Align::Center).font(egui::FontId::proportional(13.5)))
+            .on_hover_text("글자 크기 (pt)");
+        let mut pick = None;
+        if r.lost_focus() {
+            // Escape cancels; an unchanged number changes nothing.
+            let escaped = ui.input(|i| i.key_pressed(Key::Escape));
+            if let Ok(v) = self.size_text.trim().parse::<f32>()
+                && !escaped
+                && (v.clamp(1.0, 400.0) - cs.size).abs() > 0.001
+            {
+                pick = Some(v.clamp(1.0, 400.0));
+            }
+            self.size_text = trim_num(cs.size);
+            // Back to typing in the document with the new size.
+            if ui.input(|i| i.key_pressed(Key::Enter)) {
+                ui.memory_mut(|m| m.request_focus(egui::Id::new("document")));
+            }
+        }
+        let arrow_resp = arrow_resp.on_hover_text("글자 크기 목록");
+        egui::Popup::from_toggle_button_response(&arrow_resp).id(egui::Id::new("size-list")).align(egui::RectAlign::BOTTOM_START).show(|ui| {
+            ui.set_width(w - 8.0);
+            ui.spacing_mut().item_spacing.y = 0.0;
+            egui::ScrollArea::vertical().max_height(360.0).show(ui, |ui| {
+                for &v in sizes {
+                    let (row, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 24.0), Sense::click());
+                    let cur = (cs.size - v).abs() < 0.05;
+                    if cur {
+                        ui.painter().rect_filled(row, 4.0, theme::ACCENT_DIM);
+                    } else if resp.hovered() {
+                        ui.painter().rect_filled(row, 4.0, theme::HOVER);
+                    }
+                    ui.painter().text(row.center(), egui::Align2::CENTER_CENTER, trim_num(v), egui::FontId::proportional(13.0), if cur || resp.hovered() { Color32::WHITE } else { theme::TEXT });
+                    if resp.clicked() {
+                        pick = Some(v);
+                        ui.close();
+                    }
+                }
+            });
+        });
+        pick
     }
 
     fn para_group(&mut self, ui: &mut egui::Ui) {
@@ -1644,9 +1685,79 @@ fn small_frame(ui: &egui::Ui, rect: Rect, resp: &egui::Response, on: bool) {
     }
 }
 
+/// The size of the ribbon's small buttons; every row of them shares it.
+const BTN: egui::Vec2 = egui::vec2(26.0, 26.0);
+/// The 글자 색 / 형광펜 split buttons.
+const COLOR_W: f32 = 40.0;
+
+#[derive(Clone, Copy, PartialEq)]
+enum Deco {
+    Bold,
+    Italic,
+    Underline,
+    Strike,
+    Sup,
+    Sub,
+}
+
+/// B I U S x² x₂, drawn by hand so every letter sits on the same line and the
+/// marks (underline, strike, the small 2) land in the same place.
+fn deco_button(ui: &mut egui::Ui, deco: Deco, on: bool, tip: &str) -> egui::Response {
+    let (rect, resp) = ui.allocate_exact_size(BTN, Sense::click());
+    small_frame(ui, rect, &resp, on);
+    let col = if on || resp.hovered() { Color32::WHITE } else { theme::TEXT };
+    let p = ui.painter();
+    let c = rect.center();
+    let font = egui::FontId::proportional(14.0);
+    let snap = |v: f32| (v * p.pixels_per_point()).round() / p.pixels_per_point();
+    match deco {
+        Deco::Bold => {
+            // Fake bold: the letter twice, a hair apart.
+            p.text(c + egui::vec2(-0.4, 0.0), egui::Align2::CENTER_CENTER, "B", font.clone(), col);
+            p.text(c + egui::vec2(0.4, 0.0), egui::Align2::CENTER_CENTER, "B", font, col);
+        }
+        Deco::Italic => {
+            let job = egui::text::LayoutJob::simple_singleline("I".into(), font, col);
+            let mut job = job;
+            job.sections[0].format.italics = true;
+            let g = ui.fonts_mut(|f| f.layout_job(job));
+            p.galley(c - g.size() / 2.0, g, col);
+        }
+        Deco::Underline | Deco::Strike => {
+            p.text(c, egui::Align2::CENTER_CENTER, if deco == Deco::Underline { "U" } else { "S" }, font, col);
+            let y = snap(if deco == Deco::Underline { c.y + 7.5 } else { c.y + 0.5 });
+            let k = Rect::from_min_max(egui::pos2(c.x - 5.5, y - 0.6), egui::pos2(c.x + 5.5, y + 0.6));
+            p.rect_filled(k, 0.0, col);
+        }
+        Deco::Sup | Deco::Sub => {
+            p.text(c + egui::vec2(-2.5, 0.5), egui::Align2::CENTER_CENTER, "x", egui::FontId::proportional(14.0), col);
+            let dy = if deco == Deco::Sup { -4.5 } else { 5.0 };
+            p.text(c + egui::vec2(4.5, dy), egui::Align2::CENTER_CENTER, "2", egui::FontId::proportional(9.0), if on { Color32::WHITE } else { theme::ACCENT });
+        }
+    }
+    resp.on_hover_text(tip)
+}
+
+/// 가+ / 가-: the letter with a small crisp + or − beside it.
+fn size_step_button(ui: &mut egui::Ui, up: bool, tip: &str) -> egui::Response {
+    let (rect, resp) = ui.allocate_exact_size(BTN, Sense::click());
+    small_frame(ui, rect, &resp, false);
+    let col = if resp.hovered() { Color32::WHITE } else { theme::TEXT };
+    let p = ui.painter();
+    let c = rect.center();
+    p.text(c + egui::vec2(-2.5, 0.5), egui::Align2::CENTER_CENTER, "가", egui::FontId::proportional(if up { 14.0 } else { 11.5 }), col);
+    let m = c + egui::vec2(7.0, -5.0);
+    if up {
+        icons::plus(p, m, 3.0, 1.5, theme::ACCENT);
+    } else {
+        icons::minus(p, m, 3.0, 1.5, theme::ACCENT);
+    }
+    resp.on_hover_text(tip)
+}
+
 /// Small square toggle with text.
 fn small_button(ui: &mut egui::Ui, text: impl Into<egui::WidgetText>, on: bool, tip: &str) -> egui::Response {
-    let (rect, resp) = ui.allocate_exact_size(egui::vec2(26.0, 24.0), Sense::click());
+    let (rect, resp) = ui.allocate_exact_size(BTN, Sense::click());
     small_frame(ui, rect, &resp, on);
     let galley = text.into().into_galley(ui, Some(egui::TextWrapMode::Extend), f32::INFINITY, egui::TextStyle::Button);
     let col = if on || resp.hovered() { Color32::WHITE } else { theme::TEXT };
@@ -1655,7 +1766,7 @@ fn small_button(ui: &mut egui::Ui, text: impl Into<egui::WidgetText>, on: bool, 
 }
 
 fn small_icon(ui: &mut egui::Ui, icon: Icon, on: bool, tip: &str) -> egui::Response {
-    let (rect, resp) = ui.allocate_exact_size(egui::vec2(26.0, 24.0), Sense::click());
+    let (rect, resp) = ui.allocate_exact_size(BTN, Sense::click());
     small_frame(ui, rect, &resp, on);
     let col = if on || resp.hovered() { Color32::WHITE } else { theme::TEXT };
     icons::paint(ui.painter(), rect.shrink2(egui::vec2(5.0, 3.5)), icon, col, theme::ACCENT);
@@ -1726,7 +1837,7 @@ fn color_button(ui: &mut egui::Ui, kind: Ink, pen: &mut Option<Color>, recent: &
         Ink::Text => "ink-text",
         Ink::Marker => "ink-marker",
     });
-    let (rect, _) = ui.allocate_exact_size(egui::vec2(40.0, 24.0), Sense::hover());
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(COLOR_W, BTN.y), Sense::hover());
     let main = Rect::from_min_max(rect.min, egui::pos2(rect.left() + 27.0, rect.bottom()));
     let arrow = Rect::from_min_max(egui::pos2(main.right(), rect.top()), rect.max);
     let main_resp = ui.interact(main, id.with("main"), Sense::click());
