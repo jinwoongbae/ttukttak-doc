@@ -49,6 +49,7 @@ pub struct App {
     /// The find bar: shown, query, replacement.
     find: Option<(String, String)>,
     focus_find: bool,
+    new_table: (usize, usize),
 }
 
 impl App {
@@ -94,6 +95,7 @@ impl App {
             frames: 0,
             find: None,
             focus_find: false,
+            new_table: (3, 3),
         };
         app.relayout();
         app
@@ -465,6 +467,36 @@ impl App {
                     self.ed.restyle_paras(&|p| p.align = a);
                 }
             }
+            ui.separator();
+            ui.menu_button("표", |ui| {
+                ui.horizontal(|ui| {
+                    ui.add(egui::DragValue::new(&mut self.new_table.0).range(1..=200).suffix(" 줄"));
+                    ui.label("×");
+                    ui.add(egui::DragValue::new(&mut self.new_table.1).range(1..=60).suffix(" 칸"));
+                    if ui.button("표 만들기").clicked() {
+                        self.ed.insert_table(self.new_table.0, self.new_table.1);
+                        self.after_edit();
+                        ui.close();
+                    }
+                });
+                ui.separator();
+                let inside = self.ed.in_table();
+                let mut act = |ui: &mut egui::Ui, label: &str, f: fn(&mut Editor)| {
+                    if ui.add_enabled(inside, egui::Button::new(label)).clicked() {
+                        f(&mut self.ed);
+                        self.scroll_to_caret = true;
+                        ui.close();
+                    }
+                };
+                act(ui, "위에 줄 넣기", |e| e.add_row(false));
+                act(ui, "아래에 줄 넣기", |e| e.add_row(true));
+                act(ui, "왼쪽에 칸 넣기", |e| e.add_col(false));
+                act(ui, "오른쪽에 칸 넣기", |e| e.add_col(true));
+                ui.separator();
+                act(ui, "줄 지우기", |e| e.delete_row());
+                act(ui, "칸 지우기", |e| e.delete_col());
+                act(ui, "표 지우기", |e| e.delete_table());
+            });
             ui.separator();
             if ui.button("−").on_hover_text("축소 Ctrl+-").clicked() {
                 self.zoom = (self.zoom / 1.1).max(0.25);

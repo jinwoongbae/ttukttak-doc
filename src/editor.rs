@@ -560,6 +560,210 @@ impl Editor {
         count
     }
 
+    /// The table the caret is in (innermost) and the caret's cell index.
+    fn table_here(&self) -> Option<(Vec<usize>, usize)> {
+        let p = &self.caret.path.0;
+        if p.len() < 4 {
+            return None;
+        }
+        let parent = &p[..p.len() - 1];
+        Some((parent[..parent.len() - 1].to_vec(), parent[parent.len() - 1]))
+    }
+
+    fn table_mut(&mut self, tpath: &[usize]) -> Option<&mut Table> {
+        let (last, parent) = tpath.split_last()?;
+        match self.doc.blocks_at_mut(parent)?.get_mut(*last)? {
+            Block::Table(t) => Some(t),
+            _ => None,
+        }
+    }
+
+    pub fn in_table(&self) -> bool {
+        self.table_here().is_some()
+    }
+
+    /// Puts a new table after the caret's paragraph, as wide as the text.
+    pub fn insert_table(&mut self, rows: usize, cols: usize) {
+        let (rows, cols) = (rows.clamp(1, 200), cols.clamp(1, 60));
+        self.begin(false);
+        let path = self.caret.path.0.clone();
+        let depth = path.len() - 1;
+        let width = if path.len() >= 4 { 200.0 } else { self.doc.sections[path[0]].page.text_width() };
+        let bf = intern(&mut self.doc.border_fills, BorderFill { left: Border::solid(0.4), right: Border::solid(0.4), top: Border::solid(0.4), bottom: Border::solid(0.4), fill: None });
+        let ps = self.para_style_here();
+        let mut cells = Vec::new();
+        for r in 0..rows {
+            for c in 0..cols {
+                cells.push(Cell { row: r, col: c, rows: 1, cols: 1, blocks: vec![Block::Para(Para::new(ps))], bf, valign: VAlign::Center, margin: [1.4, 1.4, 1.4, 1.4] });
+            }
+        }
+        let t = Table { col_widths: vec![width / cols as f32; cols], row_heights: vec![20.0; rows], cells, align: Align::Left, out_margin: [0.0, 0.0, 3.0, 3.0], repeat_header: false, inline: false };
+        let parent = path[..depth].to_vec();
+        let idx = path[depth];
+        if let Some(blocks) = self.doc.blocks_at_mut(&parent) {
+            blocks.insert(idx + 1, Block::Table(t));
+            if !matches!(blocks.get(idx + 2), Some(Block::Para(_))) {
+                blocks.insert(idx + 2, Block::Para(Para::new(ps)));
+            }
+        }
+        let mut cp = parent.clone();
+        cp.extend([idx + 1, 0, 0]);
+        self.caret = Pos { path: ParaPath(cp), off: 0 };
+        self.anchor = None;
+        self.changed();
+        self.refresh_order();
+    }
+
+    /// Adds a row below (or above) the caret's cell.
+    pub fn add_row(&mut self, below: bool) {
+        let Some((tp, ci)) = self.table_here() else { return };
+        self.begin(false);
+        let ps = self.para_style_here();
+        let Some(t) = self.table_mut(&tp) else { return };
+        let c = t.cells[ci].clone();
+        let at = if below { c.row + c.rows } else { c.row };
+        let cols = t.col_widths.len();
+        // Cells crossing the new row's line grow; others below move down.
+        let mut covered = vec![false; cols];
+        for cell in &mut t.cells {
+            if cell.row >= at {
+                cell.row += 1;
+            } else if cell.row + cell.rows > at {
+                cell.rows += 1;
+                for k in cell.col..(cell.col + cell.cols).min(cols) {
+                    covered[k] = true;
+                }
+            }
+        }
+        let template_row = if below { at.saturating_sub(1) } else { at + 1 };
+        for col in 0..cols {
+            if covered[col] {
+                continue;
+            }
+            let like = t.cells.iter().find(|x| x.row <= template_row && template_row < x.row + x.rows && x.col <= col && col < x.col + x.cols).cloned();
+            let (bf, valign, margin) = like.map(|l| (l.bf, l.valign, l.margin)).unwrap_or((c.bf, c.valign, c.margin));
+            t.cells.push(Cell { row: at, col, rows: 1, cols: 1, blocks: vec![Block::Para(Para::new(ps))], bf, valign, margin });
+        }
+        let h = t.row_heights.get(c.row).copied().unwrap_or(20.0).min(30.0);
+        t.row_heights.insert(at.min(t.row_heights.len()), h);
+        self.changed();
+        self.refresh_order();
+        self.clamp();
+    }
+
+    /// Adds a column right (or left) of the caret's cell, taking its width from that column.
+    pub fn add_col(&mut self, right: bool) {
+        let Some((tp, ci)) = self.table_here() else { return };
+        self.begin(false);
+        let ps = self.para_style_here();
+        let Some(t) = self.table_mut(&tp) else { return };
+        let c = t.cells[ci].clone();
+        let at = if right { c.col + c.cols } else { c.col };
+        let rows = t.rows();
+        let mut covered = vec![false; rows];
+        for cell in &mut t.cells {
+            if cell.col >= at {
+                cell.col += 1;
+            } else if cell.col + cell.cols > at {
+                cell.cols += 1;
+                for k in cell.row..(cell.row + cell.rows).min(rows) {
+                    covered[k] = true;
+                }
+            }
+        }
+        for row in 0..rows {
+            if !covered[row] {
+                t.cells.push(Cell { row, col: at, rows: 1, cols: 1, blocks: vec![Block::Para(Para::new(ps))], bf: c.bf, valign: c.valign, margin: c.margin });
+            }
+        }
+        // Split the source column's width so the table keeps its size.
+        let src = c.col.min(t.col_widths.len() - 1);
+        let half = t.col_widths[src] / 2.0;
+        t.col_widths[src] = half;
+        t.col_widths.insert(at.min(t.col_widths.len()), half);
+        self.changed();
+        self.refresh_order();
+        self.clamp();
+    }
+
+    /// Deletes the caret's row (the whole table when it is the last one).
+    pub fn delete_row(&mut self) {
+        let Some((tp, ci)) = self.table_here() else { return };
+        self.begin(false);
+        let Some(t) = self.table_mut(&tp) else { return };
+        let r = t.cells[ci].row;
+        if t.rows() <= 1 {
+            return self.delete_table_at(tp);
+        }
+        t.cells.retain(|c| !(c.row == r && c.rows == 1));
+        for c in &mut t.cells {
+            if c.row > r {
+                c.row -= 1;
+            } else if c.row + c.rows > r {
+                c.rows -= 1;
+            }
+        }
+        t.row_heights.remove(r);
+        self.after_table_change(tp);
+    }
+
+    pub fn delete_col(&mut self) {
+        let Some((tp, ci)) = self.table_here() else { return };
+        self.begin(false);
+        let Some(t) = self.table_mut(&tp) else { return };
+        let col = t.cells[ci].col;
+        if t.col_widths.len() <= 1 {
+            return self.delete_table_at(tp);
+        }
+        t.cells.retain(|c| !(c.col == col && c.cols == 1));
+        for c in &mut t.cells {
+            if c.col > col {
+                c.col -= 1;
+            } else if c.col + c.cols > col {
+                c.cols -= 1;
+            }
+        }
+        t.col_widths.remove(col);
+        self.after_table_change(tp);
+    }
+
+    pub fn delete_table(&mut self) {
+        let Some((tp, _)) = self.table_here() else { return };
+        self.begin(false);
+        self.delete_table_at(tp);
+    }
+
+    fn delete_table_at(&mut self, tp: Vec<usize>) {
+        let (last, parent) = tp.split_last().unwrap();
+        if let Some(blocks) = self.doc.blocks_at_mut(parent) {
+            blocks.remove(*last);
+            if blocks.is_empty() || !matches!(blocks.get(*last), Some(Block::Para(_))) {
+                blocks.insert(*last, Block::Para(Para::new(0)));
+            }
+        }
+        let mut p = tp.clone();
+        let n = p.len();
+        p[n - 1] = *last;
+        self.caret = Pos { path: ParaPath(p), off: 0 };
+        self.anchor = None;
+        self.changed();
+        self.refresh_order();
+        self.clamp();
+    }
+
+    fn after_table_change(&mut self, tp: Vec<usize>) {
+        self.anchor = None;
+        self.changed();
+        self.refresh_order();
+        if self.doc.para(&self.caret.path).is_none() {
+            let first = self.order.iter().find(|p| p.0.starts_with(&tp)).cloned();
+            if let Some(f) = first {
+                self.caret = Pos { path: f, off: 0 };
+            }
+        }
+        self.clamp();
+    }
+
     /// Marks the document as saved.
     pub fn saved(&mut self) {
         self.dirty = false;
@@ -653,6 +857,32 @@ mod tests {
         e.undo();
         assert_eq!(text(&e), "사과 배 사과\n포도 사과\n");
         assert!(!e.find_next("없음"));
+    }
+
+    #[test]
+    fn table_rows_and_columns() {
+        let mut e = ed("앞");
+        e.insert_table(2, 3);
+        assert_eq!(e.caret.path, ParaPath(vec![0, 1, 0, 0]));
+        e.insert("칸");
+        let t = |e: &Editor| match &e.doc.sections[0].blocks[1] {
+            Block::Table(t) => t.clone(),
+            _ => panic!(),
+        };
+        assert_eq!((t(&e).rows(), t(&e).col_widths.len(), t(&e).cells.len()), (2, 3, 6));
+        e.add_row(true);
+        assert_eq!((t(&e).rows(), t(&e).cells.len()), (3, 9));
+        e.add_col(true);
+        assert_eq!((t(&e).col_widths.len(), t(&e).cells.len()), (4, 12));
+        let w: f32 = t(&e).col_widths.iter().sum();
+        assert!((w - e.doc.sections[0].page.text_width()).abs() < 0.1);
+        e.delete_row();
+        e.delete_col();
+        assert_eq!((t(&e).rows(), t(&e).col_widths.len(), t(&e).cells.len()), (2, 3, 6));
+        assert!(e.doc.para(&e.caret.path).is_some());
+        e.delete_table();
+        assert!(e.doc.sections[0].blocks.iter().all(|b| matches!(b, Block::Para(_))));
+        assert_eq!(text(&e), "앞\n\n");
     }
 
     #[test]
