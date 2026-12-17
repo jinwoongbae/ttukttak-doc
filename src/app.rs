@@ -433,6 +433,16 @@ impl App {
         });
     }
 
+    fn doc_fonts(&self) -> Vec<String> {
+        let mut v: Vec<String> = Vec::new();
+        for c in &self.ed.doc.char_styles {
+            if v.len() < 12 && !c.font.is_empty() && !v.iter().any(|f| f.eq_ignore_ascii_case(&c.font)) {
+                v.push(c.font.clone());
+            }
+        }
+        v
+    }
+
     fn set_font(&mut self, font: String) {
         self.ed.restyle(&|s| {
             s.font = font.clone();
@@ -455,12 +465,7 @@ impl App {
             ui.spacing_mut().item_spacing.y = 4.0;
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 3.0;
-                let mut in_doc: Vec<String> = Vec::new();
-                for c in &self.ed.doc.char_styles {
-                    if in_doc.len() < 8 && !c.font.is_empty() && !in_doc.iter().any(|f| f.eq_ignore_ascii_case(&c.font)) {
-                        in_doc.push(c.font.clone());
-                    }
-                }
+                let in_doc = self.doc_fonts();
                 if let Some(font) = self.picker.combo(ui, &mut self.fonts, &cs.font, &in_doc) {
                     self.set_font(font);
                 }
@@ -968,7 +973,8 @@ impl eframe::App for App {
             self.pages(ui, &ctx);
         });
         let current = self.ed.doc.char_styles[self.ed.style_here()].font.clone();
-        if let Some(f) = self.picker.window(&ctx, &mut self.fonts, &current) {
+        let in_doc = self.doc_fonts();
+        if let Some(f) = self.picker.window(&ctx, &mut self.fonts, &current, &in_doc) {
             self.set_font(f);
             ctx.memory_mut(|m| m.request_focus(egui::Id::new("document")));
         }

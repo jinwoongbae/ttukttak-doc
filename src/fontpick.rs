@@ -6,22 +6,22 @@ use std::collections::HashMap;
 
 use eframe::egui::{self, Color32, Rect, Sense, Stroke, TextureHandle, Vec2, pos2, vec2};
 
-use crate::fonts::FontDb;
+use crate::fonts::{FontClass, FontDb};
 use crate::layout::Layouter;
 use crate::model::*;
 use crate::render::Renderer;
 use crate::theme;
 
-const SAMPLE: &str = "가나다라마바사 ABC abc 123";
 
 #[derive(Default)]
 pub struct FontPicker {
     pub favorites: Vec<String>,
-    /// Every font, as shown, with all its names for searching.
-    all: Vec<(String, String)>,
+    all: Vec<Entry>,
     window: bool,
     query: String,
-    only_favorites: bool,
+    sample: String,
+    cat: Cat,
+    hangul_only: bool,
     focus_search: bool,
     hovered: Option<String>,
     renderer: Renderer,
@@ -36,12 +36,13 @@ impl FontPicker {
                 key.push('\n');
                 key.push_str(&n);
             }
-            (f, key)
+            let (hangul, class) = fonts.meta(&f);
+            Entry { name: f, key, hangul, class }
         });
-        let all: Vec<(String, String)> = all.collect();
+        let all: Vec<Entry> = all.collect();
         let favorites = match saved {
             Some(s) => s.lines().map(str::trim).filter(|l| !l.is_empty()).map(String::from).collect(),
-            None => ["맑은 고딕", "나눔고딕", "나눔명조", "바탕", "돋움", "굴림"].iter().filter(|n| all.iter().any(|(f, _)| f == *n)).map(|n| n.to_string()).collect(),
+            None => ["맑은 고딕", "나눔고딕", "나눔명조", "바탕", "돋움", "굴림"].iter().filter(|n| all.iter().any(|e| e.name == **n)).map(|n| n.to_string()).collect(),
         };
         FontPicker { favorites, all, ..Default::default() }
     }
@@ -64,6 +65,7 @@ impl FontPicker {
 
     pub fn open_window(&mut self) {
         self.window = true;
+        self.cat = if self.favorites.is_empty() { Cat::All } else { self.cat };
         self.focus_search = true;
         self.query.clear();
     }
@@ -201,76 +203,221 @@ impl FontPicker {
         picked
     }
 
-    /// The window with every font. Returns a font when one is clicked.
-    pub fn window(&mut self, ctx: &egui::Context, fonts: &mut FontDb, current: &str) -> Option<String> {
+    /// The big window with every font as a card. Returns a font when one is clicked.
+    pub fn window(&mut self, ctx: &egui::Context, fonts: &mut FontDb, current: &str, in_doc: &[String]) -> Option<String> {
         if !self.window {
             return None;
         }
         let mut picked = None;
-        let mut open = true;
-        self.hovered = None;
-        egui::Window::new("글꼴 고르기").open(&mut open).collapsible(false).resizable(true).default_size([420.0, 560.0]).min_width(340.0).pivot(egui::Align2::CENTER_CENTER).default_pos(ctx.content_rect().center()).show(ctx, |ui| {
+        let screen = ctx.content_rect();
+        let size = vec2((screen.width() - 80.0).clamp(560.0, 940.0), (screen.height() - 80.0).clamp(420.0, 680.0));
+        let modal = egui::Modal::new(egui::Id::new("font-window")).frame(egui::Frame::new().fill(theme::PANEL).stroke(Stroke::new(1.0, theme::BORDER)).corner_radius(12).inner_margin(16)).show(ctx, |ui| {
+            ui.set_width(size.x);
+            ui.set_height(size.y);
+            // Header: title, search, sample text, close.
+            let mut close = false;
             ui.horizontal(|ui| {
-                let r = ui.add(egui::TextEdit::singleline(&mut self.query).hint_text("글꼴 이름 찾기 (한글·영문 이름 모두)").desired_width(ui.available_width() - 150.0));
+                ui.label(egui::RichText::new("글꼴").size(18.0).strong().color(theme::TEXT));
+                ui.add_space(12.0);
+                let r = ui.add(egui::TextEdit::singleline(&mut self.query).hint_text("🔍 글꼴 이름 (한글·영문)").desired_width(220.0));
                 if self.focus_search {
                     r.request_focus();
                     self.focus_search = false;
                 }
-                ui.selectable_value(&mut self.only_favorites, false, format!("전체 {}", self.all.len()));
-                ui.selectable_value(&mut self.only_favorites, true, format!("★ {}", self.favorites.len()));
-            });
-            ui.add_space(4.0);
-            let q = self.query.trim().to_lowercase();
-            let list: Vec<String> = self
-                .all
-                .iter()
-                .filter(|(f, key)| (q.is_empty() || key.contains(&q)) && (!self.only_favorites || self.is_fav(f)))
-                .map(|(f, _)| f.clone())
-                .collect();
-            let sample_h = 64.0;
-            let list_h = (ui.available_height() - sample_h - 12.0).max(120.0);
-            let w = ui.available_width();
-            let mut star_toggle = None;
-            if list.is_empty() {
-                ui.allocate_ui(vec2(w, list_h), |ui| {
-                    ui.label(egui::RichText::new(if self.only_favorites { "즐겨찾기한 글꼴이 없습니다. ★를 눌러 넣으세요." } else { "찾는 글꼴이 없습니다" }).color(theme::TEXT_DIM));
-                    ui.allocate_space(vec2(w, (list_h - 24.0).max(0.0)));
-                });
-            } else {
-                egui::ScrollArea::vertical().max_height(list_h).auto_shrink([false, false]).show_rows(ui, 32.0, list.len(), |ui, range| {
-                    ui.spacing_mut().item_spacing.y = 0.0;
-                    let w = ui.available_width();
-                    for f in &list[range] {
-                        let (pick, st) = self.row(ui, fonts, f, f.eq_ignore_ascii_case(current), w);
-                        if pick {
-                            picked = Some(f.clone());
-                        }
-                        if st {
-                            star_toggle = Some(f.clone());
-                        }
+                ui.add(egui::TextEdit::singleline(&mut self.sample).hint_text("견본 글자를 직접 써 보세요").desired_width(220.0));
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let (r, resp) = ui.allocate_exact_size(vec2(28.0, 28.0), Sense::click());
+                    if resp.hovered() {
+                        ui.painter().rect_filled(r, 6.0, theme::HOVER);
+                    }
+                    let c = r.center();
+                    let k = Stroke::new(1.6, if resp.hovered() { Color32::WHITE } else { theme::TEXT_DIM });
+                    ui.painter().line_segment([c - vec2(6.0, 6.0), c + vec2(6.0, 6.0)], k);
+                    ui.painter().line_segment([c + vec2(-6.0, 6.0), c + vec2(6.0, -6.0)], k);
+                    if resp.on_hover_text("닫기 (Esc)").clicked() {
+                        close = true;
                     }
                 });
-            }
-            if let Some(f) = star_toggle {
-                self.toggle_fav(&f);
-            }
-            // A bigger sample of the font under the mouse (or the current one).
-            ui.separator();
-            let show = self.hovered.clone().unwrap_or_else(|| current.to_string());
-            let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), sample_h), Sense::hover());
-            ui.painter().rect_filled(r, 6.0, Color32::WHITE);
-            ui.painter().text(r.left_top() + vec2(8.0, 5.0), egui::Align2::LEFT_TOP, &show, egui::FontId::proportional(11.0), Color32::from_gray(120));
-            if let Some((tex, size)) = self.preview(ctx, fonts, &show, SAMPLE, 22.0) {
-                let w = size.x.min(r.width() - 16.0);
-                let ir = Rect::from_min_size(pos2(r.left() + 8.0, r.bottom() - size.y - 6.0), vec2(w, size.y));
-                ui.painter().image(tex.id(), ir, Rect::from_min_max(pos2(0.0, 0.0), pos2(w / size.x, 1.0)), Color32::BLACK);
-            }
+            });
+            ui.add_space(10.0);
+            let body_h = ui.available_height() - 26.0;
+            ui.horizontal_top(|ui| {
+                // Sidebar: kinds of fonts.
+                ui.vertical(|ui| {
+                    ui.set_width(150.0);
+                    ui.spacing_mut().item_spacing.y = 2.0;
+                    let count = |c: Cat, me: &Self| if c == Cat::Doc { in_doc.len() } else { me.all.iter().filter(|e| me.in_cat(e, c, in_doc)).count() };
+                    for (c, label) in [(Cat::Fav, "★ 즐겨찾기"), (Cat::All, "모든 글꼴"), (Cat::Doc, "이 문서의 글꼴"), (Cat::Sans, "고딕"), (Cat::Serif, "명조·바탕"), (Cat::Fancy, "손글씨·꾸밈"), (Cat::Mono, "고정폭")] {
+                        let n = count(c, self);
+                        let on = self.cat == c;
+                        let (r, resp) = ui.allocate_exact_size(vec2(150.0, 30.0), Sense::click());
+                        if on {
+                            ui.painter().rect_filled(r, 6.0, theme::ACCENT_DIM);
+                        } else if resp.hovered() {
+                            ui.painter().rect_filled(r, 6.0, theme::HOVER);
+                        }
+                        let col = if on { Color32::WHITE } else { theme::TEXT };
+                        ui.painter().text(r.left_center() + vec2(10.0, 0.0), egui::Align2::LEFT_CENTER, label, egui::FontId::proportional(13.5), col);
+                        ui.painter().text(r.right_center() - vec2(10.0, 0.0), egui::Align2::RIGHT_CENTER, n.to_string(), egui::FontId::proportional(12.0), if on { col } else { theme::TEXT_DIM });
+                        if resp.clicked() {
+                            self.cat = c;
+                        }
+                    }
+                    ui.add_space(10.0);
+                    ui.checkbox(&mut self.hangul_only, "한글이 되는 글꼴만");
+                });
+                ui.add_space(12.0);
+                // Cards.
+                let right_w = ui.available_width();
+                ui.vertical(|ui| {
+                ui.set_width(right_w);
+                let q = self.query.trim().to_lowercase();
+                // Fonts the document names are listed even when this PC lacks them (shown through their stand-in).
+                let list: Vec<(String, bool)> = if self.cat == Cat::Doc {
+                    in_doc.iter().filter(|f| q.is_empty() || f.to_lowercase().contains(&q)).map(|f| (f.clone(), true)).collect()
+                } else {
+                    self.all.iter().filter(|e| (q.is_empty() || e.key.contains(&q)) && (!self.hangul_only || e.hangul) && self.in_cat(e, self.cat, in_doc)).map(|e| (e.name.clone(), e.hangul)).collect()
+                };
+                let avail_w = ui.available_width();
+                let cols = if avail_w > 620.0 { 3 } else { 2 };
+                let gap = 10.0;
+                let cw = ((avail_w - 14.0 - gap * (cols as f32 - 1.0)) / cols as f32).floor();
+                let ch = 92.0;
+                if list.is_empty() {
+                    ui.allocate_ui(vec2(avail_w, body_h), |ui| {
+                        ui.add_space(40.0);
+                        ui.vertical_centered(|ui| {
+                            let msg = if self.cat == Cat::Fav && q.is_empty() { "아직 즐겨찾기한 글꼴이 없습니다.\n'모든 글꼴'에서 카드의 ☆를 누르면 여기와 툴바 목록에 나옵니다." } else { "맞는 글꼴이 없습니다" };
+                            ui.label(egui::RichText::new(msg).color(theme::TEXT_DIM));
+                        });
+                        ui.allocate_space(vec2(avail_w, (ui.available_height()).max(0.0)));
+                    });
+                } else {
+                    let rows = list.len().div_ceil(cols);
+                    let mut star_toggle = None;
+                    egui::ScrollArea::vertical().max_height(body_h).auto_shrink([false, false]).show_rows(ui, ch + gap, rows, |ui, range| {
+                        ui.set_width(avail_w - 14.0);
+                        for row in range {
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = gap;
+                                for (name, hangul) in list.iter().skip(row * cols).take(cols) {
+                                    let (name, hangul) = (name.clone(), *hangul);
+                                    let (pick, st) = self.card(ui, fonts, &name, hangul, name.eq_ignore_ascii_case(current), vec2(cw, ch));
+                                    if pick {
+                                        picked = Some(name.clone());
+                                    }
+                                    if st {
+                                        star_toggle = Some(name);
+                                    }
+                                }
+                            });
+                            ui.add_space(gap - ui.spacing().item_spacing.y);
+                        }
+                    });
+                    if let Some(f) = star_toggle {
+                        self.toggle_fav(&f);
+                    }
+                }
+                });
+            });
+            ui.add_space(6.0);
+            ui.horizontal(|ui| {
+                ui.label(egui::RichText::new("카드를 누르면 그 글꼴로 바뀝니다 · ☆를 누르면 툴바 목록(즐겨찾기)에 나옵니다").small().color(theme::TEXT_DIM));
+            });
+            close
         });
-        if picked.is_some() || !open || ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+        if picked.is_some() || modal.inner || modal.should_close() {
             self.window = false;
         }
         picked
     }
+
+    fn in_cat(&self, e: &Entry, c: Cat, in_doc: &[String]) -> bool {
+        match c {
+            Cat::All => true,
+            Cat::Fav => self.is_fav(&e.name),
+            Cat::Doc => in_doc.iter().any(|f| f.eq_ignore_ascii_case(&e.name) || e.key.lines().any(|k| k == f.to_lowercase())),
+            Cat::Sans => e.class == FontClass::Sans,
+            Cat::Serif => e.class == FontClass::Serif,
+            Cat::Mono => e.class == FontClass::Mono,
+            Cat::Fancy => e.class == FontClass::Fancy,
+        }
+    }
+
+    /// One font card: name and star on top, a big sample below.
+    fn card(&mut self, ui: &mut egui::Ui, fonts: &mut FontDb, name: &str, hangul: bool, current: bool, size: Vec2) -> (bool, bool) {
+        let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
+        let star_rect = Rect::from_min_size(pos2(rect.right() - 32.0, rect.top() + 6.0), vec2(26.0, 26.0));
+        let star_resp = ui.interact(star_rect, ui.scope_id().with(("card-star", name)), Sense::click());
+        let p = ui.painter().clone();
+        let bg = if resp.hovered() { Color32::from_rgb(50, 55, 63) } else { Color32::from_rgb(40, 44, 51) };
+        p.rect_filled(rect, 10.0, bg);
+        let stroke = if current { Stroke::new(2.0, theme::ACCENT) } else if resp.hovered() { Stroke::new(1.0, Color32::from_rgb(80, 88, 100)) } else { Stroke::new(1.0, theme::BORDER) };
+        p.rect_stroke(rect, 10.0, stroke, egui::StrokeKind::Inside);
+        // Name, and a tag for the one in use.
+        let mut x = rect.left() + 12.0;
+        let name_g = p.layout_no_wrap(name.to_string(), egui::FontId::proportional(12.0), if current { theme::ACCENT } else { theme::TEXT_DIM });
+        let nw = name_g.size().x.min(rect.width() - 110.0);
+        p.with_clip_rect(Rect::from_min_size(pos2(x, rect.top()), vec2(nw, 30.0))).galley(pos2(x, rect.top() + 10.0), name_g, Color32::WHITE);
+        x += nw + 6.0;
+        if current {
+            let t = p.layout_no_wrap("사용 중".into(), egui::FontId::proportional(10.5), Color32::WHITE);
+            let tr = Rect::from_min_size(pos2(x, rect.top() + 9.0), t.size() + vec2(10.0, 2.0));
+            p.rect_filled(tr, 7.0, theme::ACCENT_DIM);
+            p.galley(tr.min + vec2(5.0, 1.0), t, Color32::WHITE);
+        }
+        let fav = self.is_fav(name);
+        if star_resp.hovered() {
+            p.rect_filled(star_rect, 6.0, theme::HOVER);
+        }
+        star(&p, star_rect.center(), 8.0, fav, if fav { Color32::from_rgb(255, 196, 60) } else if star_resp.hovered() || resp.hovered() { theme::TEXT } else { Color32::from_gray(85) });
+        let star_resp = star_resp.on_hover_text(if fav { "즐겨찾기에서 빼기" } else { "즐겨찾기에 넣기" });
+        // The sample.
+        let text = if !self.sample.trim().is_empty() {
+            self.sample.trim().to_string()
+        } else if hangul {
+            "가나다라 AaBb 123".to_string()
+        } else {
+            "AaBbCc 0123".to_string()
+        };
+        if let Some((tex, ts)) = self.preview(ui.ctx(), fonts, name, &text, 22.0) {
+            let maxw = rect.width() - 24.0;
+            let w = ts.x.min(maxw);
+            let r = Rect::from_min_size(pos2(rect.left() + 12.0, rect.bottom() - ts.y - 10.0), vec2(w, ts.y));
+            p.image(tex.id(), r, Rect::from_min_max(pos2(0.0, 0.0), pos2(w / ts.x, 1.0)), if resp.hovered() || current { Color32::WHITE } else { theme::TEXT });
+            if ts.x > maxw {
+                // Fade the cut end.
+                let fade = Rect::from_min_max(pos2(r.right() - 28.0, r.top()), r.right_bottom());
+                let mut mesh = egui::Mesh::default();
+                mesh.add_colored_rect(fade, Color32::TRANSPARENT);
+                let n = mesh.vertices.len();
+                mesh.vertices[n - 3].color = bg;
+                mesh.vertices[n - 2].color = bg;
+                p.add(mesh);
+            }
+        }
+        (resp.clicked() && !star_resp.clicked(), star_resp.clicked())
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Default)]
+enum Cat {
+    Fav,
+    #[default]
+    All,
+    Doc,
+    Sans,
+    Serif,
+    Mono,
+    Fancy,
+}
+
+struct Entry {
+    name: String,
+    /// All names, lower case, one per line, for searching.
+    key: String,
+    hangul: bool,
+    class: FontClass,
 }
 
 /// A five-pointed star, filled or outlined.

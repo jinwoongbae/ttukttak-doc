@@ -32,6 +32,9 @@ struct FaceInfo {
     names: Vec<String>,
     /// The name to show in menus, as the font writes it (Korean when it has one).
     display: String,
+    /// Has Hangul syllables (OS/2 Unicode range bit 56) or a Korean name.
+    hangul: bool,
+    class: FontClass,
     bold: bool,
     italic: bool,
 }
@@ -164,6 +167,14 @@ impl FontDb {
         let korean = |n: &String| n.chars().any(|c| crate::model::Script::of(c) == crate::model::Script::Hangul);
         v.sort_by(|a, b| korean(b).cmp(&korean(a)).then_with(|| a.to_lowercase().cmp(&b.to_lowercase())));
         v
+    }
+
+    /// Whether the family shown as `display` has Hangul, and its kind.
+    pub fn meta(&self, display: &str) -> (bool, FontClass) {
+        let mut faces = self.faces.iter().filter(|f| f.display == display);
+        let first = faces.next();
+        let hangul = first.is_some_and(|f| f.hangul) || faces.any(|f| f.hangul);
+        (hangul, first.map(|f| f.class).unwrap_or(FontClass::Sans))
     }
 
     /// Every name (any language, lower case) of the family shown as `display`, for searching.
@@ -359,8 +370,13 @@ fn scan_file(p: &Path, out: &mut Vec<FaceInfo>) -> std::io::Result<()> {
             }
         }
         let (mut bold, mut italic) = (sub.contains("bold"), sub.contains("italic") || sub.contains("oblique"));
+        let (mut has_hangul, mut panose) = (hangul.is_some(), [0u8; 10]);
         if let Some((oo, ol)) = os2 {
             if let Ok(t) = read_at(&mut f, oo, ol.min(100)) {
+                if t.len() >= 58 {
+                    panose.copy_from_slice(&t[32..42]);
+                    has_hangul |= be32(&t, 46) & (1 << 24) != 0;
+                }
                 let weight = be16(&t, 4);
                 let sel = be16(&t, 62);
                 bold = sel & 0x20 != 0 || weight >= 600;
@@ -369,10 +385,35 @@ fn scan_file(p: &Path, out: &mut Vec<FaceInfo>) -> std::io::Result<()> {
         }
         if !names.is_empty() {
             let display = hangul.or(typo).or(fam).unwrap_or_else(|| names[0].clone());
-            out.push(FaceInfo { path: p.to_path_buf(), index: index as u32, names, display, bold, italic });
+            let class = classify(&names, &panose);
+            out.push(FaceInfo { path: p.to_path_buf(), index: index as u32, names, display, hangul: has_hangul, class, bold, italic });
         }
     }
     Ok(())
+}
+
+/// A rough kind of typeface, for sorting the font window.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FontClass {
+    Sans,
+    Serif,
+    Mono,
+    Fancy,
+}
+
+/// From the names first (Korean fonts rarely fill in PANOSE), then PANOSE.
+fn classify(names: &[String], panose: &[u8; 10]) -> FontClass {
+    let has = |words: &[&str]| names.iter().any(|n| words.iter().any(|w| n.contains(w)));
+    if has(&["coding", "mono", "cousine", "courier", "consol", "fixed"]) || panose[3] == 9 || names.iter().any(|n| n.ends_with('체') && n.chars().count() <= 4) {
+        return FontClass::Mono;
+    }
+    if has(&["손글씨", "펜", "nanum pen", "brush", "script", "hand", "궁서", "gungsuh", "black han", "검은고딕", "do hyeon", "도현", "jua", "주아", "poster", "headline", "헤드라인", "그래픽", "엽서", "symbol", "wingding", "webding", "emoji"]) || matches!(panose[0], 3..=5) {
+        return FontClass::Fancy;
+    }
+    if has(&["명조", "바탕", "batang", "myeongjo", "times", "tinos", "caladea", "cambria", "georgia", "garamond", "book", "century", "palatino", "constantia", "sylfaen"]) || (has(&["serif"]) && !has(&["sans"])) || (panose[0] == 2 && (2..=10).contains(&panose[1])) {
+        return FontClass::Serif;
+    }
+    FontClass::Sans
 }
 
 #[cfg(test)]
