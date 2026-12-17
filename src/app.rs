@@ -939,10 +939,10 @@ impl App {
                 if let Some(p) = pick {
                     self.ed.restyle_paras(&|s| s.line = LineSpacing::Percent(p));
                 }
-                if small_icon(ui, Icon::Minus, false, "들여쓰기 줄이기").clicked() {
+                if small_icon(ui, Icon::IndentLess, false, "들여쓰기 줄이기 (왼쪽 여백 10pt 줄임)").clicked() {
                     self.ed.restyle_paras(&|s| s.left = (s.left - 10.0).max(0.0));
                 }
-                if small_icon(ui, Icon::Plus, false, "들여쓰기 늘리기").clicked() {
+                if small_icon(ui, Icon::IndentMore, false, "들여쓰기 늘리기 (왼쪽 여백 10pt 늘림)").clicked() {
                     self.ed.restyle_paras(&|s| s.left += 10.0);
                 }
             });
@@ -1510,7 +1510,7 @@ fn small_icon(ui: &mut egui::Ui, icon: Icon, on: bool, tip: &str) -> egui::Respo
     let (rect, resp) = ui.allocate_exact_size(egui::vec2(26.0, 24.0), Sense::click());
     small_frame(ui, rect, &resp, on);
     let col = if on || resp.hovered() { Color32::WHITE } else { theme::TEXT };
-    icons::paint(ui.painter(), rect.shrink2(egui::vec2(6.0, 5.0)), icon, col, theme::ACCENT);
+    icons::paint(ui.painter(), rect.shrink2(egui::vec2(5.0, 3.5)), icon, col, theme::ACCENT);
     resp.on_hover_text(tip)
 }
 

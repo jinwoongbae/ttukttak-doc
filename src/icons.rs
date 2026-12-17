@@ -22,6 +22,8 @@ pub enum Icon {
     Color,
     Minus,
     Plus,
+    IndentLess,
+    IndentMore,
 }
 
 /// Paint `icon` inside `r` (designed on a 24x24 grid). `accent` colours details.
@@ -121,6 +123,25 @@ pub fn paint(p: &Painter, r: Rect, icon: Icon, color: Color32, accent: Color32) 
             p.text(at(12.0, 10.0), eframe::egui::Align2::CENTER_CENTER, "가", eframe::egui::FontId::proportional(14.0 * s), color);
         }
         Icon::Minus => line(at(6.0, 12.0), at(18.0, 12.0), st),
+        Icon::IndentLess | Icon::IndentMore => {
+            // Text lines, the middle ones pushed in, and an arrow showing the way.
+            line(at(2.0, 3.5), at(22.0, 3.5), st);
+            line(at(12.0, 9.5), at(22.0, 9.5), st);
+            line(at(12.0, 14.5), at(22.0, 14.5), st);
+            line(at(2.0, 20.5), at(22.0, 20.5), st);
+            let k = Stroke::new(st.width * 1.2, accent);
+            let tri = |tip: (f32, f32), dir: f32| {
+                let pts = vec![at(tip.0, tip.1), at(tip.0 - 4.5 * dir, tip.1 - 4.0), at(tip.0 - 4.5 * dir, tip.1 + 4.0)];
+                p.add(Shape::convex_polygon(pts, accent, Stroke::NONE));
+            };
+            if icon == Icon::IndentMore {
+                line(at(2.0, 12.0), at(6.0, 12.0), k);
+                tri((9.5, 12.0), 1.0);
+            } else {
+                line(at(9.5, 12.0), at(5.5, 12.0), k);
+                tri((2.0, 12.0), -1.0);
+            }
+        }
         Icon::Plus => {
             line(at(12.0, 6.0), at(12.0, 18.0), st);
             line(at(6.0, 12.0), at(18.0, 12.0), st);
