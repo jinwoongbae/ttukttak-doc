@@ -5,6 +5,8 @@ mod docx;
 mod editor;
 mod fontpick;
 mod fonts;
+#[cfg(test)]
+mod fuzz_tests;
 mod hwp;
 mod hwpx;
 mod hwpx_write;

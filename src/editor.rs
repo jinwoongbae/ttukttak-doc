@@ -105,6 +105,10 @@ impl Editor {
 
     /// Starts an edit: one undo step, unless it continues typing.
     fn begin(&mut self, typing: bool) {
+        // An empty selection (anchor on the caret) would outlive the edit at a stale place.
+        if self.anchor.as_ref() == Some(&self.caret) {
+            self.anchor = None;
+        }
         if !(typing && self.typing) {
             self.snapshot();
         }
@@ -113,6 +117,8 @@ impl Editor {
 
     pub fn undo(&mut self) -> bool {
         let Some(s) = self.undo.pop() else { return false };
+        // A style made for the next typed letter may not exist in the restored document.
+        self.pending_style = None;
         self.redo.push(Snap { doc: std::mem::replace(&mut self.doc, s.doc), caret: self.caret.clone() });
         self.caret = s.caret;
         self.anchor = None;
@@ -124,6 +130,8 @@ impl Editor {
 
     pub fn redo(&mut self) -> bool {
         let Some(s) = self.redo.pop() else { return false };
+        // A style made for the next typed letter may not exist in the restored document.
+        self.pending_style = None;
         self.undo.push(Snap { doc: std::mem::replace(&mut self.doc, s.doc), caret: self.caret.clone() });
         self.caret = s.caret;
         self.anchor = None;
@@ -171,7 +179,7 @@ impl Editor {
 
     /// The character style typed text gets at the caret.
     pub fn style_here(&self) -> usize {
-        if let Some(s) = self.pending_style {
+        if let Some(s) = self.pending_style.filter(|s| *s < self.doc.char_styles.len()) {
             return s;
         }
         self.doc.para(&self.caret.path).and_then(|p| p.style_at(self.caret.off)).unwrap_or(0)
@@ -316,8 +324,24 @@ impl Editor {
         let idx = path.0[depth];
         let Some(p) = self.doc.para_mut(&path) else { return };
         let mut tail = p.split_off(self.caret.off);
+        let ps = p.ps;
         // A new paragraph does not inherit "page break before".
-        tail.ps = p.ps;
+        let mut style = self.doc.para_styles.get(ps).cloned().unwrap_or_default();
+        if style.page_break_before {
+            style.page_break_before = false;
+            let at_start = self.caret.off == 0;
+            let plain = intern(&mut self.doc.para_styles, style);
+            let p = self.doc.para_mut(&path).unwrap();
+            // Enter at the very start pushes the text down: the break stays with the text.
+            if at_start {
+                p.ps = plain;
+                tail.ps = ps;
+            } else {
+                tail.ps = plain;
+            }
+        } else {
+            tail.ps = ps;
+        }
         if let Some(blocks) = self.doc.blocks_at_mut(&parent) {
             blocks.insert(idx + 1, Block::Para(tail));
         }
@@ -377,21 +401,24 @@ impl Editor {
         prev[depth] -= 1;
         let prev = ParaPath(prev);
         if self.doc.para(&prev).is_none() {
-            // A table before: an empty paragraph here can be removed.
-            if self.para_len(&path) == 0 {
+            // A table before: an empty paragraph here (not the last one) can be removed.
+            let parent = path.0[..depth].to_vec();
+            let last_in_parent = self.doc.blocks_at(&parent).map(|b| b.len()).unwrap_or(0) == path.0[depth] + 1;
+            if self.para_len(&path) == 0 && !last_in_parent {
+                self.refresh_order();
+                // The paragraph before in reading order (the table's last cell);
+                // earlier paths do not change when a later block goes.
+                let i = self.index_of(&path);
+                let before = if i > 0 { Some(self.order[i - 1].clone()) } else { None };
                 self.begin(false);
-                let parent = path.0[..depth].to_vec();
-                let last_in_parent = self.doc.blocks_at(&parent).map(|b| b.len()).unwrap_or(0) == path.0[depth] + 1;
-                if !last_in_parent {
-                    if let Some(b) = self.doc.blocks_at_mut(&parent) {
-                        b.remove(path.0[depth]);
-                    }
-                    self.changed();
-                    self.refresh_order();
-                    let i = self.order.iter().position(|p| *p > path).unwrap_or(0).saturating_sub(1);
-                    let p = self.order[i].clone();
-                    self.caret = Pos { off: self.para_len(&p), path: p };
+                if let Some(b) = self.doc.blocks_at_mut(&parent) {
+                    b.remove(path.0[depth]);
                 }
+                self.changed();
+                self.refresh_order();
+                let p = before.filter(|p| self.doc.para(p).is_some()).unwrap_or_else(|| path.clone());
+                self.caret = Pos { off: self.para_len(&p), path: p };
+                self.clamp();
             }
             return;
         }
@@ -417,14 +444,16 @@ impl Editor {
             self.changed();
             return;
         }
-        self.begin(false);
         let path = self.caret.path.clone();
-        if self.join_next(&path) {
-            self.changed();
-            self.refresh_order();
-        } else {
-            self.undo.pop();
+        let depth = path.0.len() - 1;
+        let next_is_para = self.doc.blocks_at(&path.0[..depth]).is_some_and(|b| matches!(b.get(path.0[depth] + 1), Some(Block::Para(_))));
+        if !next_is_para {
+            return;
         }
+        self.begin(false);
+        self.join_next(&path);
+        self.changed();
+        self.refresh_order();
     }
 
     pub fn selected_text(&mut self) -> String {
@@ -448,6 +477,8 @@ impl Editor {
     /// Changes the character style of the selection, or of what is typed next.
     pub fn restyle(&mut self, f: &dyn Fn(&mut CharStyle)) {
         let Some((a, b)) = self.selection() else {
+            // What is typed next starts a new undo step.
+            self.typing = false;
             let mut s = self.doc.char_styles[self.style_here()].clone();
             f(&mut s);
             self.pending_style = Some(intern(&mut self.doc.char_styles, s));
@@ -496,7 +527,7 @@ impl Editor {
         if q.is_empty() {
             return false;
         }
-        let q: Vec<char> = q.to_lowercase().chars().collect();
+        let q = fold(q);
         self.refresh_order();
         let n = self.order.len();
         let start = self.index_of(&self.caret.path.clone());
@@ -505,7 +536,7 @@ impl Editor {
             let i = (start + k) % n.max(1);
             let path = self.order[i].clone();
             let Some(p) = self.doc.para(&path) else { continue };
-            let text: Vec<char> = p.plain_text().to_lowercase().chars().collect();
+            let text = fold(&p.plain_text());
             let begin = if k == 0 { from_off } else { 0 };
             let end_limit = if k == n { from_off } else { text.len() };
             if let Some(pos) = find_chars(&text, &q, begin, end_limit) {
@@ -520,8 +551,12 @@ impl Editor {
 
     /// Replaces the selection if it is `q`, then finds the next one.
     pub fn replace_next(&mut self, q: &str, with: &str) -> bool {
-        if !q.is_empty() && self.selected_text().to_lowercase() == q.to_lowercase() {
-            self.insert(with);
+        if !q.is_empty() && fold(&self.selected_text()) == fold(q) {
+            if with.is_empty() {
+                self.delete_selection();
+            } else {
+                self.insert(with);
+            }
         }
         self.find_next(q)
     }
@@ -531,32 +566,33 @@ impl Editor {
         if q.is_empty() {
             return 0;
         }
-        let ql: Vec<char> = q.to_lowercase().chars().collect();
-        self.begin(false);
+        let ql = fold(q);
         self.refresh_order();
+        // Nothing to do leaves the undo and redo history alone.
+        let any = self.order.iter().any(|p| self.doc.para(p).is_some_and(|p| find_chars(&fold(&p.plain_text()), &ql, 0, usize::MAX).is_some()));
+        if !any {
+            return 0;
+        }
+        self.begin(false);
         let mut count = 0;
         for path in self.order.clone() {
+            // Search on after each replacement, so a replacement that contains
+            // the query is not found again.
+            let mut from = 0;
             loop {
                 let Some(p) = self.doc.para(&path) else { break };
-                let text: Vec<char> = p.plain_text().to_lowercase().chars().collect();
-                let Some(pos) = find_chars(&text, &ql, 0, text.len()) else { break };
+                let text = fold(&p.plain_text());
+                let Some(pos) = find_chars(&text, &ql, from, usize::MAX) else { break };
                 let cs = p.style_at(pos + 1).unwrap_or(0);
                 let p = self.doc.para_mut(&path).unwrap();
                 p.delete(pos, pos + ql.len());
-                p.insert_text(pos, with, cs);
+                from = pos + insert_with_breaks(p, pos, with, cs);
                 count += 1;
-                if with.to_lowercase().contains(&q.to_lowercase()) || count > 100_000 {
-                    break;
-                }
             }
         }
-        if count > 0 {
-            self.anchor = None;
-            self.changed();
-            self.clamp();
-        } else {
-            self.undo.pop();
-        }
+        self.anchor = None;
+        self.changed();
+        self.clamp();
         count
     }
 
@@ -614,6 +650,33 @@ impl Editor {
         self.refresh_order();
     }
 
+    /// Puts the table's cells back in reading order (row, then column), moving
+    /// the caret and anchor with their cells. New cells are added at the end,
+    /// and both the caret's walk and saving follow this order.
+    fn sort_cells(&mut self, tp: &[usize]) {
+        let Some(t) = self.table_mut(tp) else { return };
+        let mut order: Vec<usize> = (0..t.cells.len()).collect();
+        order.sort_by_key(|&i| (t.cells[i].row, t.cells[i].col));
+        let mut new_of = vec![0; order.len()];
+        for (new, &old) in order.iter().enumerate() {
+            new_of[old] = new;
+        }
+        let mut cells: Vec<Option<Cell>> = std::mem::take(&mut t.cells).into_iter().map(Some).collect();
+        t.cells = order.iter().map(|&i| cells[i].take().unwrap()).collect();
+        let d = tp.len();
+        let fix = |p: &mut Pos| {
+            if p.path.0.len() > d && p.path.0[..d] == *tp {
+                if let Some(&n) = new_of.get(p.path.0[d]) {
+                    p.path.0[d] = n;
+                }
+            }
+        };
+        fix(&mut self.caret);
+        if let Some(a) = &mut self.anchor {
+            fix(a);
+        }
+    }
+
     /// Adds a row below (or above) the caret's cell.
     pub fn add_row(&mut self, below: bool) {
         let Some((tp, ci)) = self.table_here() else { return };
@@ -646,6 +709,7 @@ impl Editor {
         }
         let h = t.row_heights.get(c.row).copied().unwrap_or(20.0).min(30.0);
         t.row_heights.insert(at.min(t.row_heights.len()), h);
+        self.sort_cells(&tp);
         self.changed();
         self.refresh_order();
         self.clamp();
@@ -681,6 +745,7 @@ impl Editor {
         let half = t.col_widths[src] / 2.0;
         t.col_widths[src] = half;
         t.col_widths.insert(at.min(t.col_widths.len()), half);
+        self.sort_cells(&tp);
         self.changed();
         self.refresh_order();
         self.clamp();
@@ -753,6 +818,7 @@ impl Editor {
 
     fn after_table_change(&mut self, tp: Vec<usize>) {
         self.anchor = None;
+        self.sort_cells(&tp);
         self.changed();
         self.refresh_order();
         if self.doc.para(&self.caret.path).is_none() {
@@ -785,6 +851,37 @@ impl Editor {
 }
 
 /// The first match of `q` in `text` starting at `from`, starting before `until`.
+/// Case folding that keeps one char per char, so positions stay the same.
+fn fold(s: &str) -> Vec<char> {
+    s.chars().map(|c| c.to_lowercase().next().unwrap_or(c)).collect()
+}
+
+/// Inserts `text` with tabs as tab runs and newlines as line breaks; returns its length.
+fn insert_with_breaks(p: &mut Para, at: usize, text: &str, cs: usize) -> usize {
+    let mut off = at;
+    let mut piece = String::new();
+    let flush = |p: &mut Para, off: &mut usize, piece: &mut String| {
+        if !piece.is_empty() {
+            p.insert_text(*off, piece, cs);
+            *off += piece.chars().count();
+            piece.clear();
+        }
+    };
+    for c in text.chars() {
+        match c {
+            '\t' | '\n' => {
+                flush(p, &mut off, &mut piece);
+                p.insert_run(off, Run { kind: if c == '\t' { RunKind::Tab } else { RunKind::LineBreak }, cs });
+                off += 1;
+            }
+            '\r' => {}
+            _ => piece.push(c),
+        }
+    }
+    flush(p, &mut off, &mut piece);
+    off - at
+}
+
 fn find_chars(text: &[char], q: &[char], from: usize, until: usize) -> Option<usize> {
     let last = text.len().checked_sub(q.len())?;
     (from..=last).find(|&i| (i < until || until >= text.len()) && text[i..i + q.len()] == *q)
@@ -793,6 +890,59 @@ fn find_chars(text: &[char], q: &[char], from: usize, until: usize) -> Option<us
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn replace_and_find_edge_cases() {
+        let mut e = ed("a a a");
+        assert_eq!(e.replace_all("a", "aa"), 3);
+        assert_eq!(text(&e), "aa aa aa\n");
+        let mut e = ed("ab ab");
+        e.caret.off = 0;
+        e.find_next("ab");
+        e.replace_next("ab", "");
+        assert_eq!(text(&e), " ab\n");
+        let mut e = ed("İİİİ ab");
+        e.caret.off = 0;
+        assert!(e.find_next("ab"));
+        assert_eq!((e.anchor.clone().unwrap().off, e.caret.off), (5, 7));
+        // No match: redo survives.
+        let mut e = ed("x");
+        e.newline();
+        e.undo();
+        assert_eq!(e.replace_all("zz", "y"), 0);
+        e.caret.off = 1;
+        e.delete();
+        assert!(e.redo());
+    }
+
+    #[test]
+    fn enter_does_not_copy_page_break() {
+        let mut e = ed("제목");
+        e.restyle_paras(&|p| p.page_break_before = true);
+        e.newline();
+        let ps = |e: &Editor, i: usize| match &e.doc.sections[0].blocks[i] {
+            Block::Para(p) => e.doc.para_styles[p.ps].page_break_before,
+            _ => panic!(),
+        };
+        assert!(ps(&e, 0));
+        assert!(!ps(&e, 1));
+    }
+
+    #[test]
+    fn backspace_after_table_goes_to_the_table() {
+        let mut e = ed("first");
+        e.insert_table(1, 1);
+        e.insert("cell");
+        // Caret to the empty paragraph after the table, then add text after it.
+        let after = ParaPath(vec![0, 2]);
+        e.set_caret(Pos { path: after.clone(), off: 0 }, false);
+        e.newline();
+        e.insert("last");
+        e.set_caret(Pos { path: after, off: 0 }, false);
+        e.backspace();
+        assert_eq!(e.caret.path, ParaPath(vec![0, 1, 0, 0]));
+        assert_eq!(e.caret.off, 4);
+    }
 
     fn ed(text: &str) -> Editor {
         let mut e = Editor::new(Document::blank());
