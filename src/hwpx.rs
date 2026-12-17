@@ -12,6 +12,11 @@ pub fn hwpunit(v: f32) -> f32 {
     v / 100.0
 }
 
+/// Paragraph margins, indents and spacing are stored doubled (HWP and HWPX).
+pub fn para_margin(v: f32) -> f32 {
+    v / 200.0
+}
+
 pub fn parse_color(s: &str) -> Option<Color> {
     let s = s.trim().trim_start_matches('#');
     if s.eq_ignore_ascii_case("none") || s.len() < 6 {
@@ -224,7 +229,7 @@ impl Ctx<'_> {
             // switch; the default branch is in plain HWPUNITs.
             let src = p.child("switch").and_then(|sw| sw.child("default")).unwrap_or(p);
             if let Some(m) = src.child("margin") {
-                let v = |n: &str| m.child(n).and_then(|e| e.attr_f("value")).map(hwpunit).unwrap_or(0.0);
+                let v = |n: &str| m.child(n).and_then(|e| e.attr_f("value")).map(para_margin).unwrap_or(0.0);
                 s.indent = v("intent");
                 s.left = v("left");
                 s.right = v("right");

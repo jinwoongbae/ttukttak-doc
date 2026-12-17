@@ -200,14 +200,15 @@ fn header(doc: &Document, sections: usize) -> String {
             p.keep_with_next as u8,
             p.page_break_before as u8
         );
+        // Stored doubled, as Hangul does (see hwpx::para_margin).
         let _ = write!(
             h,
             r#"<hh:margin><hc:intent value="{}" unit="HWPUNIT"/><hc:left value="{}" unit="HWPUNIT"/><hc:right value="{}" unit="HWPUNIT"/><hc:prev value="{}" unit="HWPUNIT"/><hc:next value="{}" unit="HWPUNIT"/></hh:margin>"#,
-            u(p.indent),
-            u(p.left),
-            u(p.right),
-            u(p.before),
-            u(p.after)
+            u(p.indent * 2.0),
+            u(p.left * 2.0),
+            u(p.right * 2.0),
+            u(p.before * 2.0),
+            u(p.after * 2.0)
         );
         let _ = write!(h, r#"<hh:lineSpacing type="{lt}" value="{lv}" unit="HWPUNIT"/>"#);
         let _ = write!(h, r#"<hh:border borderFillIDRef="{plain}" offsetLeft="0" offsetRight="0" offsetTop="0" offsetBottom="0" connect="0" ignoreMargin="0"/></hh:paraPr>"#);

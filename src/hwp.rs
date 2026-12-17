@@ -18,6 +18,7 @@
 use std::collections::HashMap;
 use std::io::{Cursor, Read};
 
+use crate::hwpx::para_margin;
 use crate::hwpx::{hwpunit, solve_spans};
 use crate::model::*;
 
@@ -341,19 +342,17 @@ impl Ctx<'_> {
                         keep_korean_words: p1 & (1 << 7) != 0,
                         keep_with_next: p1 & (1 << 17) != 0,
                         page_break_before: p1 & (1 << 19) != 0,
-                        // The binary holds the same numbers as the default
-                        // branch of HWPX's paraPr (checked with the blank
-                        // template saved both ways), so they are read the
-                        // same way as the HWPX reader does. Those numbers look
-                        // doubled: 개요 1 reads as 20 pt where Hangul shows
-                        // 10 pt, and hanging indents land twice as far as the
-                        // text they hang under. Halving would have to change
-                        // both readers together.
-                        left: hwpunit(i32_at(d, 4) as f32),
-                        right: hwpunit(i32_at(d, 8) as f32),
-                        indent: hwpunit(i32_at(d, 12) as f32),
-                        before: hwpunit(i32_at(d, 16) as f32),
-                        after: hwpunit(i32_at(d, 20) as f32),
+                        // Margins, indent and spacing are stored at twice
+                        // their size, here and in HWPX's paraPr alike (the
+                        // same template saved both ways gives the same
+                        // numbers; halved, hanging indents line up with the
+                        // text they hang under and 개요 1 indents 10 pt as
+                        // Hangul shows).
+                        left: para_margin(i32_at(d, 4) as f32),
+                        right: para_margin(i32_at(d, 8) as f32),
+                        indent: para_margin(i32_at(d, 12) as f32),
+                        before: para_margin(i32_at(d, 16) as f32),
+                        after: para_margin(i32_at(d, 20) as f32),
                         ..Default::default()
                     };
                     // From 5.0.2.5 the spacing kind and value moved to the
