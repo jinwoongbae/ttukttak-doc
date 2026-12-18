@@ -88,6 +88,10 @@ pub struct App {
     setups: Vec<crate::translate::Setup>,
     service: crate::translate::Service,
     translate_lang: usize,
+    /// The toolbar wraps onto more rows (else one row scrolls sideways),
+    /// and whether the one row is wider than the window.
+    toolbar_wrap: bool,
+    toolbar_overflow: bool,
     /// The highlighted line in the 한자 list.
     hanja_sel: usize,
     /// Recovery copies left by a run that did not end cleanly, to offer back.
@@ -165,6 +169,10 @@ fn save_setups(setups: &[crate::translate::Setup]) -> String {
 
 #[derive(Default)]
 struct TranslateUi {
+    /// When the clipboard was last looked at for a copied key, and what it held.
+    clip_seen: Option<(Instant, String)>,
+    /// "복사한 키를 넣었습니다" and the like.
+    notice: String,
     whole: bool,
     has_sel: bool,
     note: String,
@@ -227,6 +235,8 @@ impl App {
             hf_dlg: None,
             hanja_pick: None,
             hanja_sel: 0,
+            toolbar_wrap: cc.storage.and_then(|st| st.get_string("toolbar_wrap")).is_some_and(|v| v == "1"),
+            toolbar_overflow: false,
             tr: None,
             setups: load_setups(cc.storage.and_then(|st| st.get_string("translate_setups")).as_deref()),
             service: crate::translate::Service::from_id(&cc.storage.and_then(|st| st.get_string("translate_service")).unwrap_or_default()),
@@ -566,6 +576,24 @@ impl App {
     /// then the originals beside the translations, to put in one way or another.
     fn translate_window(&mut self, ctx: &egui::Context) {
         let Some(mut t) = self.tr.take() else { return };
+        // A key copied on the service's page comes in by itself.
+        if t.editing_key && t.job.is_none() && t.result.is_none() {
+            let due = t.clip_seen.as_ref().is_none_or(|(at, _)| at.elapsed() > std::time::Duration::from_millis(600));
+            if due {
+                let text = arboard::Clipboard::new().ok().and_then(|mut c| c.get_text().ok()).unwrap_or_default();
+                let fresh = t.clip_seen.as_ref().is_none_or(|(_, old)| *old != text);
+                if fresh && let Some((sv, key)) = crate::translate::guess_key(&text) {
+                    self.service = sv;
+                    self.setup().key = key;
+                    t.editing_key = false;
+                    t.key_input.clear();
+                    t.error.clear();
+                    t.notice = format!("복사한 {} 키를 넣었습니다", sv.name());
+                }
+                t.clip_seen = Some((Instant::now(), text));
+            }
+            ctx.request_repaint_after(std::time::Duration::from_millis(600));
+        }
         // A finished job.
         if let Some((job, segs)) = &t.job
             && let Some(r) = job.poll()
@@ -665,8 +693,33 @@ impl App {
                 ui.label(egui::RichText::new("OpenAI 방식(chat/completions)을 따르는 서버: Ollama, LM Studio, vLLM 등. 내 PC에서 돌리면 문서가 밖으로 나가지 않습니다.").size(12.0).color(theme::TEXT_DIM));
             }
             if t.editing_key {
-                let label = if sv.needs_key() { "API 키" } else { "API 키 (있으면)" };
-                ui.label(egui::RichText::new(label).strong().color(theme::TEXT));
+                let steps = sv.steps();
+                if !steps.is_empty() {
+                    egui::Frame::new().fill(theme::PANEL_DARK).corner_radius(8).inner_margin(10).show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.label(egui::RichText::new(format!("{} 키 받기 (1~2분)", sv.name())).strong().color(theme::TEXT));
+                        ui.add_space(4.0);
+                        for (n, step) in steps.iter().enumerate() {
+                            ui.horizontal_top(|ui| {
+                                ui.label(egui::RichText::new(format!("{}.", n + 1)).strong().color(theme::ACCENT));
+                                ui.add(egui::Label::new(egui::RichText::new(*step).color(theme::TEXT)).wrap());
+                            });
+                        }
+                        ui.add_space(6.0);
+                        ui.horizontal(|ui| {
+                            if let Some(page) = sv.key_page()
+                                && ui.add(egui::Button::new(egui::RichText::new("키 받는 페이지 열기").color(Color32::WHITE).strong()).fill(theme::ACCENT_DIM).stroke(Stroke::new(1.0, theme::ACCENT))).clicked()
+                            {
+                                ui.ctx().open_url(egui::OpenUrl::new_tab(page));
+                            }
+                            ui.spinner();
+                            ui.label(egui::RichText::new("키를 복사하기를 기다리는 중…").size(12.0).color(theme::TEXT_DIM));
+                        });
+                    });
+                    ui.add_space(4.0);
+                }
+                let label = if !sv.needs_key() { "API 키 (있으면)" } else { "또는 키를 직접 붙여 넣기" };
+                ui.label(egui::RichText::new(label).size(12.0).color(theme::TEXT_DIM));
                 ui.horizontal(|ui| {
                     ui.add(egui::TextEdit::singleline(&mut t.key_input).password(true).desired_width(300.0));
                     if ui.add_enabled(!t.key_input.trim().is_empty(), egui::Button::new("저장")).clicked() {
@@ -675,19 +728,14 @@ impl App {
                         t.editing_key = false;
                     }
                 });
-                if let Some(page) = sv.key_page() {
-                    ui.horizontal(|ui| {
-                        ui.label(egui::RichText::new("키가 없으면").size(12.0).color(theme::TEXT_DIM));
-                        if ui.link(format!("{} 키 받는 곳", sv.name())).clicked() {
-                            ui.ctx().open_url(egui::OpenUrl::new_tab(page));
-                        }
-                    });
-                }
-                ui.label(egui::RichText::new("키는 서비스마다 따로, 이 PC의 이 사용자만 풀 수 있게 암호화해 저장합니다.").size(12.0).color(theme::TEXT_DIM));
+                ui.label(egui::RichText::new("키는 서비스마다 따로, 이 PC의 이 사용자만 풀 수 있게 암호화해 저장합니다. 키를 찾는 동안만 클립보드를 봅니다.").size(11.0).color(theme::TEXT_DIM));
             } else {
                 ui.horizontal(|ui| {
                     let has = !self.setup().key.is_empty();
                     ui.label(egui::RichText::new(if has { "API 키: 저장됨" } else { "API 키: 없음" }).color(theme::TEXT_DIM));
+                    if !t.notice.is_empty() {
+                        ui.label(egui::RichText::new(format!("✓ {}", t.notice)).color(theme::ACCENT));
+                    }
                     if ui.small_button(if has { "바꾸기" } else { "넣기" }).clicked() {
                         t.editing_key = true;
                     }
@@ -1771,12 +1819,45 @@ impl App {
         }
     }
 
+    /// One row that scrolls sideways, or (with "툴바 펼쳐 보기") rows that
+    /// wrap; the box to switch shows when the row does not fit.
     fn toolbar(&mut self, ui: &mut egui::Ui) {
         ui.add_space(4.0);
-        // Groups that do not fit go on to a second row, so no button is out of sight.
+        let show_toggle = self.toolbar_wrap || self.toolbar_overflow;
+        ui.horizontal_top(|ui| {
+            let toggle_w = if show_toggle { 136.0 } else { 0.0 };
+            let w = (ui.available_width() - toggle_w).max(100.0);
+            ui.allocate_ui_with_layout(egui::vec2(w, 72.0), egui::Layout::left_to_right(egui::Align::Min), |ui| {
+                if self.toolbar_wrap {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.spacing_mut().item_spacing = egui::vec2(2.0, 4.0);
+                        self.toolbar_groups(ui);
+                    });
+                } else {
+                    let out = egui::ScrollArea::horizontal().scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden).show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 2.0;
+                            self.toolbar_groups(ui);
+                        });
+                    });
+                    self.toolbar_overflow = out.content_size.x > out.inner_rect.width() + 1.0;
+                }
+            });
+            if show_toggle {
+                ui.vertical(|ui| {
+                    ui.add_space(22.0);
+                    let tip = if self.toolbar_wrap { "툴바를 한 줄로 (넘치는 부분은 옆으로 밀어서 봅니다)" } else { "툴바가 창보다 넓습니다. 체크하면 넘치는 버튼을 다음 줄에 펼쳐 보여 줍니다" };
+                    if ui.checkbox(&mut self.toolbar_wrap, egui::RichText::new("툴바 펼쳐 보기").size(12.0).color(theme::TEXT_DIM)).on_hover_text(tip).changed() {
+                        self.toolbar_overflow = false;
+                    }
+                });
+            }
+        });
+    }
+
+    fn toolbar_groups(&mut self, ui: &mut egui::Ui) {
         {
-            ui.horizontal_wrapped(|ui| {
-                ui.spacing_mut().item_spacing = egui::vec2(2.0, 4.0);
+            {
                 ui.add_space(4.0);
                 group(ui, "파일", |ui| {
                     if tool_button(ui, Icon::New, "새 문서", "새 문서 (Ctrl+N)").clicked() {
@@ -1840,6 +1921,17 @@ impl App {
                 });
                 group(ui, "글자", |ui| self.char_group(ui));
                 group(ui, "문단", |ui| self.para_group(ui));
+                group(ui, "번역", |ui| {
+                    if tool_button(ui, Icon::Translate, "번역", "번역 (Ctrl+Shift+T)\n고른 부분이나 문서 전체를 다른 언어로. 문서 전체의 맥락을 읽고 번역합니다\n(Gemini · DeepL · Claude · ChatGPT · 직접 지정 중에서 고름)").clicked() {
+                        self.open_translate();
+                    }
+                    if tool_button(ui, Icon::Hanja, "한자", "한자로 바꾸기 (한자 키, F9)\n커서 앞 낱말·글자(또는 고른 글자)를 한자로, 한자는 한글로.\n영어 낱말은 한국어 낱말로 바꾼 뒤 한자로.").clicked() {
+                        self.open_hanja();
+                    }
+                    if tool_button(ui, Icon::HanEng, "한/영", "한/영 고침 (F8): 한/영을 잘못 놓고 친 글자를 고칩니다\neogkr → 대학, ㅗ디ㅣㅐ → hello").clicked() {
+                        self.fix_input_mode();
+                    }
+                });
                 group(ui, "넣기", |ui| self.insert_group(ui));
                 group(ui, "쪽", |ui| {
                     if tool_button(ui, Icon::PageSetup, "쪽 설정", "쪽 설정: 용지 크기, 방향, 여백 (F7)").clicked() {
@@ -1849,7 +1941,7 @@ impl App {
                         self.hf_dlg = Some(self.ed.header_footer());
                     }
                 });
-            });
+            }
         }
     }
 
@@ -2178,15 +2270,6 @@ impl App {
         }
         if tool_button(ui, Icon::PageBreak, "쪽 나눔", "쪽 나누기: 여기서 다음 쪽으로 넘기기 (Ctrl+Enter)").clicked() {
             self.page_break();
-        }
-        if tool_button(ui, Icon::Hanja, "한자", "한자로 바꾸기 (한자 키, F9)\n커서 앞 낱말·글자(또는 고른 글자)를 한자로, 한자는 한글로.\n영어 낱말은 한국어 낱말로 바꾼 뒤 한자로.").clicked() {
-            self.open_hanja();
-        }
-        if tool_button(ui, Icon::Translate, "번역", "번역 (Ctrl+Shift+T)\n고른 부분이나 문서 전체를 다른 언어로. 문서 전체의 맥락을 읽고 번역합니다\n(Gemini · DeepL · Claude · ChatGPT · 직접 지정 중에서 고름)").clicked() {
-            self.open_translate();
-        }
-        if tool_button(ui, Icon::HanEng, "한/영", "한/영 고침 (F8): 한/영을 잘못 놓고 친 글자를 고칩니다\neogkr → 대학, ㅗ디ㅣㅐ → hello").clicked() {
-            self.fix_input_mode();
         }
         let resp = tool_button(ui, Icon::Symbol, "기호", "특수 문자: 기호, 원 숫자, 단위 넣기");
         egui::Popup::from_toggle_button_response(&resp).id(egui::Id::new("symbols")).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
@@ -2739,11 +2822,16 @@ impl eframe::App for App {
     }
 
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
+        // Checking runs leave the user's settings alone.
+        if self.capture.is_some() {
+            return;
+        }
         storage.set_string("font_favorites", self.picker.saved());
         storage.set_string("my_colors", hex_list(&self.my_colors));
         storage.set_string("recent_symbols", self.recent_symbols.join("\u{1f}"));
         storage.set_string("recent_colors", hex_list(&self.recent_colors));
         storage.set_string("translate_setups", save_setups(&self.setups));
+        storage.set_string("toolbar_wrap", if self.toolbar_wrap { "1" } else { "0" }.into());
         storage.set_string("translate_service", self.service.id().to_string());
         storage.set_string("translate_lang", self.translate_lang.to_string());
         storage.set_string("recent_files", self.recent_files.iter().map(|p| p.to_string_lossy().into_owned()).collect::<Vec<_>>().join("\u{1f}"));
@@ -2788,6 +2876,7 @@ impl eframe::App for App {
             // For checking the font pickers in screenshots.
             match std::env::var("TTDOC_SHOW").as_deref() {
                 Ok("fontwin") => self.picker.open_window(),
+                Ok("wrap") => self.toolbar_wrap = true,
                 Ok("fontmenu") => egui::Popup::open_id(&ctx, egui::Id::new("font-menu")),
                 Ok("confirm") => {
                     self.ed.insert("고친 내용");

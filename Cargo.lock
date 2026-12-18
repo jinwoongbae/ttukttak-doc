@@ -3641,6 +3641,7 @@ dependencies = [
 name = "ttukttak-doc"
 version = "0.1.0"
 dependencies = [
+ "arboard",
  "cfb",
  "eframe",
  "encoding_rs",

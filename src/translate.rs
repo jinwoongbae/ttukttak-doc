@@ -104,6 +104,60 @@ impl Service {
     }
 }
 
+impl Service {
+    /// How to get a key, for people who have never made one.
+    pub fn steps(self) -> &'static [&'static str] {
+        match self {
+            Service::Gemini => &[
+                "아래 '키 받는 페이지 열기'를 누르고 Google 계정으로 로그인합니다.",
+                "'API 키 만들기'(Create API key)를 누릅니다. 처음이면 약관에 동의하라고 나옵니다.",
+                "만들어진 키 옆의 복사 버튼을 누릅니다. 그러면 여기에 저절로 들어갑니다.",
+            ],
+            Service::DeepL => &[
+                "아래 '키 받는 페이지 열기'를 누르고 'DeepL API Free'로 가입합니다. 본인 확인용으로 카드를 등록하지만 무료 한도 안에서는 돈이 나가지 않습니다.",
+                "로그인한 뒤 '계정' → 'API 키' 탭으로 갑니다.",
+                "키를 복사합니다. 그러면 여기에 저절로 들어갑니다.",
+            ],
+            Service::Claude => &[
+                "아래 '키 받는 페이지 열기'를 누르고 가입·로그인한 뒤, 결제(Billing)에서 카드를 등록하고 크레딧을 충전합니다.",
+                "'API Keys'에서 'Create Key'를 누릅니다.",
+                "만들어진 키를 복사합니다. 그러면 여기에 저절로 들어갑니다.",
+            ],
+            Service::OpenAI => &[
+                "아래 '키 받는 페이지 열기'를 누르고 로그인한 뒤, Billing에서 결제 수단을 등록합니다.",
+                "'Create new secret key'를 누릅니다.",
+                "만들어진 키를 복사합니다. 그러면 여기에 저절로 들어갑니다.",
+            ],
+            Service::Custom => &[],
+        }
+    }
+}
+
+/// Copied text that looks like some service's API key: which, and the key.
+pub fn guess_key(text: &str) -> Option<(Service, String)> {
+    let t = text.trim();
+    if t.is_empty() || t.len() > 300 || t.chars().any(char::is_whitespace) {
+        return None;
+    }
+    let word = |c: char| c.is_ascii_alphanumeric() || c == '-' || c == '_';
+    if t.len() == 39 && t.starts_with("AIza") && t.chars().all(word) {
+        return Some((Service::Gemini, t.into()));
+    }
+    if t.starts_with("sk-ant-api") && t.len() > 40 && t.chars().all(word) {
+        return Some((Service::Claude, t.into()));
+    }
+    if t.starts_with("sk-") && !t.starts_with("sk-ant") && t.len() >= 40 && t.chars().all(word) {
+        return Some((Service::OpenAI, t.into()));
+    }
+    // DeepL: a UUID, ":fx" at the end for free keys.
+    let uuid = t.strip_suffix(":fx").unwrap_or(t);
+    let parts: Vec<&str> = uuid.split('-').collect();
+    if parts.iter().map(|p| p.len()).eq([8, 4, 4, 4, 12]) && parts.iter().all(|p| p.chars().all(|c| c.is_ascii_hexdigit())) {
+        return Some((Service::DeepL, t.into()));
+    }
+    None
+}
+
 /// One service's settings.
 #[derive(Clone, Debug, Default)]
 pub struct Setup {
@@ -474,6 +528,17 @@ mod tests {
             let r = super::ask(&setup, 0, "", "", &["hello".to_string()]);
             assert_eq!(r, Err("API 키가 맞지 않습니다. 설정에서 키를 확인하세요".to_string()), "{service:?}");
         }
+    }
+
+    #[test]
+    fn copied_keys_are_known() {
+        use super::{Service, guess_key};
+        assert_eq!(guess_key(&format!(" AIza{} \n", "x".repeat(35))).map(|k| k.0), Some(Service::Gemini));
+        assert_eq!(guess_key(&format!("sk-ant-api03-{}", "x".repeat(40))).map(|k| k.0), Some(Service::Claude));
+        assert_eq!(guess_key(&format!("sk-proj-{}", "x".repeat(40))).map(|k| k.0), Some(Service::OpenAI));
+        assert_eq!(guess_key("0f1e2d3c-4b5a-6978-8796-a5b4c3d2e1f0:fx").map(|k| k.0), Some(Service::DeepL));
+        assert_eq!(guess_key("안녕하세요"), None);
+        assert_eq!(guess_key("sk-short"), None);
     }
 
     #[test]
