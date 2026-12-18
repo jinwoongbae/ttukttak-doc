@@ -83,9 +83,10 @@ pub struct App {
     hanja_pick: Option<crate::editor::HanjaJob>,
     /// The 번역 window, while open.
     tr: Option<TranslateUi>,
-    /// The Gemini API key (kept encrypted on disk) and model.
-    gemini_key: String,
-    gemini_model: String,
+    /// Each translation service's key (kept encrypted on disk), model and
+    /// address, and the one in use.
+    setups: Vec<crate::translate::Setup>,
+    service: crate::translate::Service,
     translate_lang: usize,
     /// The highlighted line in the 한자 list.
     hanja_sel: usize,
@@ -137,6 +138,29 @@ pub struct App {
     /// The active document's tab id (keeps each tab's scroll position apart).
     uid: u64,
     next_uid: u64,
+}
+
+/// The translation services' settings, from storage: keys come back decrypted.
+fn load_setups(saved: Option<&str>) -> Vec<crate::translate::Setup> {
+    let v: serde_json::Value = saved.and_then(|s| serde_json::from_str(s).ok()).unwrap_or_default();
+    crate::translate::SERVICES
+        .iter()
+        .map(|&service| {
+            let o = &v[service.id()];
+            let text = |k: &str| o[k].as_str().unwrap_or_default().to_string();
+            crate::translate::Setup { service, key: crate::translate::unseal(&text("key")), model: text("model"), url: text("url") }
+        })
+        .collect()
+}
+
+/// …and back, keys encrypted.
+fn save_setups(setups: &[crate::translate::Setup]) -> String {
+    let mut o = serde_json::Map::new();
+    for st in setups {
+        let key = if st.key.is_empty() { String::new() } else { crate::translate::seal(&st.key) };
+        o.insert(st.service.id().into(), serde_json::json!({ "key": key, "model": st.model, "url": st.url }));
+    }
+    serde_json::Value::Object(o).to_string()
 }
 
 #[derive(Default)]
@@ -204,9 +228,9 @@ impl App {
             hanja_pick: None,
             hanja_sel: 0,
             tr: None,
-            gemini_key: cc.storage.and_then(|st| st.get_string("gemini_key")).map(|h| crate::translate::unseal(&h)).unwrap_or_default(),
-            gemini_model: cc.storage.and_then(|st| st.get_string("gemini_model")).filter(|m| !m.is_empty()).unwrap_or_else(|| crate::translate::DEFAULT_MODEL.into()),
-            translate_lang: cc.storage.and_then(|st| st.get_string("translate_lang")).and_then(|v| v.parse().ok()).unwrap_or(1),
+            setups: load_setups(cc.storage.and_then(|st| st.get_string("translate_setups")).as_deref()),
+            service: crate::translate::Service::from_id(&cc.storage.and_then(|st| st.get_string("translate_service")).unwrap_or_default()),
+            translate_lang: cc.storage.and_then(|st| st.get_string("translate_lang")).and_then(|v| v.parse().ok()).filter(|v: &usize| *v < crate::translate::LANGUAGES.len()).unwrap_or(1),
             count_cache: (u64::MAX, None, String::new()),
             pic_drag: None,
             session: crate::recovery::session(),
@@ -529,7 +553,13 @@ impl App {
 
     fn open_translate(&mut self) {
         let has_sel = self.ed.selection().is_some();
-        self.tr = Some(TranslateUi { whole: !has_sel, has_sel, editing_key: self.gemini_key.is_empty(), ..Default::default() });
+        let editing_key = self.setup().key.is_empty() && self.service.needs_key();
+        self.tr = Some(TranslateUi { whole: !has_sel, has_sel, editing_key, ..Default::default() });
+    }
+
+    fn setup(&mut self) -> &mut crate::translate::Setup {
+        let i = crate::translate::SERVICES.iter().position(|s| *s == self.service).unwrap_or(0);
+        &mut self.setups[i]
     }
 
     /// The 번역 window: key, language, what to translate; then progress;
@@ -553,7 +583,7 @@ impl App {
             ui.set_width(if t.result.is_some() { 720.0 } else { 460.0 });
             ui.horizontal(|ui| {
                 ui.label(egui::RichText::new("번역").heading().color(theme::TEXT));
-                ui.label(egui::RichText::new("Google Gemini").color(theme::TEXT_DIM));
+                ui.label(egui::RichText::new(self.service.name()).color(theme::TEXT_DIM));
             });
             ui.add_space(8.0);
             if let Some((job, _)) = &t.job {
@@ -609,33 +639,72 @@ impl App {
                 });
                 return;
             }
-            // The key.
-            if t.editing_key {
-                ui.label(egui::RichText::new("Gemini API 키").strong().color(theme::TEXT));
+            // The service, and its key.
+            ui.horizontal(|ui| {
+                ui.label(egui::RichText::new("번역 서비스").color(theme::TEXT));
+                let before = self.service;
+                egui::ComboBox::from_id_salt("tr-service").width(260.0).selected_text(format!("{}  ·  {}", self.service.name(), self.service.price())).show_ui(ui, |ui| {
+                    for sv in crate::translate::SERVICES {
+                        ui.selectable_value(&mut self.service, sv, format!("{}  ·  {}", sv.name(), sv.price()));
+                    }
+                });
+                if self.service != before {
+                    t.editing_key = self.setup().key.is_empty() && self.service.needs_key();
+                    t.key_input.clear();
+                    t.error.clear();
+                }
+            });
+            ui.add_space(4.0);
+            let sv = self.service;
+            if sv == crate::translate::Service::Custom {
+                let st = self.setup();
                 ui.horizontal(|ui| {
-                    ui.add(egui::TextEdit::singleline(&mut t.key_input).password(true).desired_width(300.0).hint_text("AIza…"));
+                    ui.label(egui::RichText::new("서버 주소").color(theme::TEXT_DIM));
+                    ui.add(egui::TextEdit::singleline(&mut st.url).desired_width(280.0).hint_text("http://localhost:11434/v1"));
+                });
+                ui.label(egui::RichText::new("OpenAI 방식(chat/completions)을 따르는 서버: Ollama, LM Studio, vLLM 등. 내 PC에서 돌리면 문서가 밖으로 나가지 않습니다.").size(12.0).color(theme::TEXT_DIM));
+            }
+            if t.editing_key {
+                let label = if sv.needs_key() { "API 키" } else { "API 키 (있으면)" };
+                ui.label(egui::RichText::new(label).strong().color(theme::TEXT));
+                ui.horizontal(|ui| {
+                    ui.add(egui::TextEdit::singleline(&mut t.key_input).password(true).desired_width(300.0));
                     if ui.add_enabled(!t.key_input.trim().is_empty(), egui::Button::new("저장")).clicked() {
-                        self.gemini_key = t.key_input.trim().to_string();
+                        self.setup().key = t.key_input.trim().to_string();
                         t.key_input.clear();
                         t.editing_key = false;
                     }
                 });
-                ui.horizontal(|ui| {
-                    ui.label(egui::RichText::new("키가 없으면").size(12.0).color(theme::TEXT_DIM));
-                    if ui.link("Google AI Studio에서 무료로 받기").clicked() {
-                        ui.ctx().open_url(egui::OpenUrl::new_tab("https://aistudio.google.com/apikey"));
-                    }
-                });
-                ui.label(egui::RichText::new("키는 이 PC의 이 사용자만 풀 수 있게 암호화해 저장합니다.").size(12.0).color(theme::TEXT_DIM));
+                if let Some(page) = sv.key_page() {
+                    ui.horizontal(|ui| {
+                        ui.label(egui::RichText::new("키가 없으면").size(12.0).color(theme::TEXT_DIM));
+                        if ui.link(format!("{} 키 받는 곳", sv.name())).clicked() {
+                            ui.ctx().open_url(egui::OpenUrl::new_tab(page));
+                        }
+                    });
+                }
+                ui.label(egui::RichText::new("키는 서비스마다 따로, 이 PC의 이 사용자만 풀 수 있게 암호화해 저장합니다.").size(12.0).color(theme::TEXT_DIM));
             } else {
                 ui.horizontal(|ui| {
-                    ui.label(egui::RichText::new("Gemini API 키: 저장됨").color(theme::TEXT_DIM));
-                    if ui.small_button("바꾸기").clicked() {
+                    let has = !self.setup().key.is_empty();
+                    ui.label(egui::RichText::new(if has { "API 키: 저장됨" } else { "API 키: 없음" }).color(theme::TEXT_DIM));
+                    if ui.small_button(if has { "바꾸기" } else { "넣기" }).clicked() {
                         t.editing_key = true;
                     }
-                    if ui.small_button("지우기").clicked() {
-                        self.gemini_key.clear();
-                        t.editing_key = true;
+                    if has && ui.small_button("지우기").clicked() {
+                        self.setup().key.clear();
+                        t.editing_key = sv.needs_key();
+                    }
+                });
+            }
+            if sv != crate::translate::Service::DeepL {
+                let st = self.setup();
+                ui.horizontal(|ui| {
+                    ui.label(egui::RichText::new("모델").color(theme::TEXT_DIM));
+                    let hint = if sv.default_model().is_empty() { "예: qwen3" } else { sv.default_model() };
+                    ui.add(egui::TextEdit::singleline(&mut st.model).desired_width(220.0).hint_text(hint));
+                    if !sv.default_model().is_empty() {
+                        ui.label(egui::RichText::new("비워 두면 기본값").size(12.0).color(theme::TEXT_DIM));
                     }
                 });
             }
@@ -643,7 +712,7 @@ impl App {
             ui.horizontal(|ui| {
                 ui.label(egui::RichText::new("어떤 언어로").color(theme::TEXT));
                 egui::ComboBox::from_id_salt("tr-lang").selected_text(crate::translate::LANGUAGES[self.translate_lang].0).show_ui(ui, |ui| {
-                    for (i, (name, _)) in crate::translate::LANGUAGES.iter().enumerate() {
+                    for (i, (name, _, _)) in crate::translate::LANGUAGES.iter().enumerate() {
                         ui.selectable_value(&mut self.translate_lang, i, *name);
                     }
                 });
@@ -653,9 +722,13 @@ impl App {
                 ui.add_enabled_ui(t.has_sel, |ui| ui.radio_value(&mut t.whole, false, "고른 부분"));
                 ui.radio_value(&mut t.whole, true, "문서 전체");
             });
-            ui.add(egui::TextEdit::multiline(&mut t.note).desired_rows(2).desired_width(f32::INFINITY).hint_text("요청 (없어도 됩니다): 예) 존댓말로, 회사 이름 '뚝딱'은 'Ttukttak'으로"));
+            if sv.takes_requests() {
+                ui.add(egui::TextEdit::multiline(&mut t.note).desired_rows(2).desired_width(f32::INFINITY).hint_text("요청 (없어도 됩니다): 예) 존댓말로, 회사 이름 '뚝딱'은 'Ttukttak'으로"));
+            } else {
+                ui.label(egui::RichText::new("DeepL은 요청(말투·용어)을 받지 않고, 문서 앞부분을 맥락으로만 참고합니다.").size(12.0).color(theme::TEXT_DIM));
+            }
             ui.add_space(6.0);
-            ui.label(egui::RichText::new("번역할 글과 문서 내용(맥락)이 Google로 보내집니다. 무료 키로 보낸 내용은 Google이 서비스 개선에 쓸 수 있으니, 비밀 문서는 조심하세요.").size(12.0).color(theme::WARN));
+            ui.label(egui::RichText::new(sv.privacy()).size(12.0).color(theme::WARN));
             if !t.error.is_empty() {
                 ui.add_space(4.0);
                 ui.label(egui::RichText::new(&t.error).color(theme::WARN).strong());
@@ -665,7 +738,7 @@ impl App {
                 if ui.add(egui::Button::new("취소").min_size(egui::vec2(72.0, 30.0))).clicked() || ui.input(|i| i.key_pressed(Key::Escape)) {
                     close = true;
                 }
-                let ready = !self.gemini_key.is_empty();
+                let ready = !self.service.needs_key() || !self.setup().key.is_empty();
                 if ui.add_enabled(ready, egui::Button::new(egui::RichText::new("번역").color(Color32::WHITE).strong()).fill(theme::ACCENT_DIM).stroke(Stroke::new(1.0, theme::ACCENT)).min_size(egui::vec2(88.0, 30.0))).clicked() {
                     go = true;
                 }
@@ -678,7 +751,8 @@ impl App {
             } else {
                 t.error.clear();
                 let items = segs.iter().map(|s| s.text.clone()).collect();
-                let job = crate::translate::start(self.gemini_key.clone(), self.gemini_model.clone(), crate::translate::LANGUAGES[self.translate_lang].1, t.note.clone(), self.ed.doc.plain_text(), items, ctx.clone());
+                let note = if self.service.takes_requests() { t.note.clone() } else { String::new() };
+                let job = crate::translate::start(self.setup().clone(), self.translate_lang, note, self.ed.doc.plain_text(), items, ctx.clone());
                 t.job = Some((job, segs));
             }
         }
@@ -2107,7 +2181,7 @@ impl App {
         if tool_button(ui, Icon::Hanja, "한자", "한자로 바꾸기 (한자 키, F9)\n커서 앞 낱말·글자(또는 고른 글자)를 한자로, 한자는 한글로.\n영어 낱말은 한국어 낱말로 바꾼 뒤 한자로.").clicked() {
             self.open_hanja();
         }
-        if tool_button(ui, Icon::Translate, "번역", "번역 (Ctrl+Shift+T)\n고른 부분이나 문서 전체를 다른 언어로. 문서 전체의 맥락을 읽고 번역합니다 (Google Gemini)").clicked() {
+        if tool_button(ui, Icon::Translate, "번역", "번역 (Ctrl+Shift+T)\n고른 부분이나 문서 전체를 다른 언어로. 문서 전체의 맥락을 읽고 번역합니다\n(Gemini · DeepL · Claude · ChatGPT · 직접 지정 중에서 고름)").clicked() {
             self.open_translate();
         }
         if tool_button(ui, Icon::HanEng, "한/영", "한/영 고침 (F8): 한/영을 잘못 놓고 친 글자를 고칩니다\neogkr → 대학, ㅗ디ㅣㅐ → hello").clicked() {
@@ -2668,8 +2742,8 @@ impl eframe::App for App {
         storage.set_string("my_colors", hex_list(&self.my_colors));
         storage.set_string("recent_symbols", self.recent_symbols.join("\u{1f}"));
         storage.set_string("recent_colors", hex_list(&self.recent_colors));
-        storage.set_string("gemini_key", if self.gemini_key.is_empty() { String::new() } else { crate::translate::seal(&self.gemini_key) });
-        storage.set_string("gemini_model", self.gemini_model.clone());
+        storage.set_string("translate_setups", save_setups(&self.setups));
+        storage.set_string("translate_service", self.service.id().to_string());
         storage.set_string("translate_lang", self.translate_lang.to_string());
         storage.set_string("recent_files", self.recent_files.iter().map(|p| p.to_string_lossy().into_owned()).collect::<Vec<_>>().join("\u{1f}"));
     }

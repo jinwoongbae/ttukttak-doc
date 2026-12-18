@@ -51,13 +51,21 @@ PC에 없는 글꼴은 비슷한 글꼴로 대신합니다. 함초롬바탕·한
 - 영어 낱말에서 누르면 한국어 낱말 후보가 뜨고(school → 학교), 고르면 이어서 한자 후보가 뜹니다(學校).
 - 한/영을 잘못 놓고 친 글자도 후보로 나옵니다(eogkr → 대학).
 
-### 번역 (Google Gemini)
+### 번역
 
 툴바의 "번역"(Ctrl+Shift+T)으로 고른 부분이나 문서 전체를 12개 언어로 번역합니다. 문서 전체를 맥락으로 함께 보내 이름·용어·말투를 맞추고, 문단마다 번역해 서식과 표는 그대로 둡니다. 원문과 번역을 나란히 보여 준 뒤 "바꾸기", "아래에 넣기", "새 문서로" 중에 고릅니다.
 
-- 쓰는 사람의 Gemini API 키가 필요합니다. [Google AI Studio](https://aistudio.google.com/apikey)에서 무료로 받을 수 있고, 키는 Windows DPAPI로 암호화해 이 PC의 이 사용자만 풀 수 있게 저장합니다.
-- 번역할 글과 문서 내용이 Google로 보내집니다. 무료 키로 보낸 내용은 Google이 서비스 개선에 쓸 수 있습니다.
-- 모델은 `gemini-flash-latest`이고, 없어지면 키로 쓸 수 있는 최신 Flash 모델을 찾아 씁니다.
+번역 서비스는 골라 쓰고, 키는 쓰는 사람이 서비스마다 넣습니다(Windows DPAPI로 암호화해 이 PC의 이 사용자만 풀 수 있게 저장).
+
+| 서비스 | 비용 | 기본 모델 |
+|---|---|---|
+| Google Gemini | [무료 키](https://aistudio.google.com/apikey) 있음 | `gemini-flash-latest` (없어지면 쓸 수 있는 최신 Flash) |
+| DeepL | 한 달 50만 자 무료(Free 키) | — (요청 문구는 받지 않음) |
+| Claude (Anthropic) | 유료 | `claude-opus-5-5` |
+| ChatGPT (OpenAI) | 유료 | `gpt-5-mini` |
+| 직접 지정 | OpenAI 방식 서버(Ollama, LM Studio 등) | 직접 넣음 |
+
+모델 이름은 창에서 바꿀 수 있습니다. 번역할 글과 문서 내용은 고른 서비스로 보내집니다(직접 지정한 내 PC의 서버면 밖으로 나가지 않음).
 
 ### 한/영 고침
 
