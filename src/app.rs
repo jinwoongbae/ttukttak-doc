@@ -80,7 +80,9 @@ pub struct App {
     session: u64,
     last_autosave: Instant,
     /// 한자 변환 list: the letter's place and what it can become.
-    hanja_pick: Option<(Pos, &'static [char])>,
+    hanja_pick: Option<(Pos, &'static [char], usize)>,
+    /// The highlighted line in the 한자 list.
+    hanja_sel: usize,
     /// Recovery copies left by a run that did not end cleanly, to offer back.
     recover: Vec<(PathBuf, Option<PathBuf>)>,
     dragging: bool,
@@ -181,6 +183,7 @@ impl App {
             recent_files: cc.storage.and_then(|st| st.get_string("recent_files")).map(|v| v.split('\u{1f}').filter(|x| !x.is_empty()).map(PathBuf::from).collect()).unwrap_or_default(),
             hf_dlg: None,
             hanja_pick: None,
+            hanja_sel: 0,
             count_cache: (u64::MAX, None, String::new()),
             pic_drag: None,
             session: crate::recovery::session(),
@@ -503,52 +506,143 @@ impl App {
 
     fn open_hanja(&mut self) {
         match self.ed.hanja_target() {
-            Some(t) => self.hanja_pick = Some(t),
-            None => self.status = "한자로 바꿀 글자 뒤에 커서를 두고 한자 키나 F9를 누르세요".into(),
+            Some((at, list, end)) => self.pick_hanja(at, list, end),
+            None => self.status = "한자로 바꿀 글자를 고르거나 그 뒤에 커서를 두고 한자 키나 F9를 누르세요".into(),
         }
     }
 
-    /// The 한자 list by the caret: click, or press 1–9, to put one in.
+    /// Shows the list for the letter at `at`, which is selected meanwhile so
+    /// it is plain which one is being changed.
+    fn pick_hanja(&mut self, at: Pos, list: &'static [char], end: usize) {
+        self.ed.set_caret(at.clone(), false);
+        self.ed.set_caret(Pos { path: at.path.clone(), off: at.off + 1 }, true);
+        self.hanja_pick = Some((at, list, end));
+        self.hanja_sel = 0;
+        self.status.clear();
+    }
+
+    /// The 한자 list by the caret, nine to a page: 1–9 or a click puts one
+    /// in, ↑↓ and Enter too; ←→ turn pages; Space keeps the letter as it is.
     fn hanja_window(&mut self, ctx: &egui::Context) {
-        let Some((at, list)) = self.hanja_pick.clone() else { return };
-        let near = self.caret_screen().map(|r| r.left_bottom() + Vec2::new(0.0, 4.0)).unwrap_or(Pos2::new(200.0, 200.0));
+        const PER: usize = 9;
+        let Some((at, list, end)) = self.hanja_pick.clone() else { return };
+        let Some(letter) = self.ed.doc.para(&at.path).and_then(|p| p.plain_text().chars().nth(at.off)) else {
+            self.hanja_pick = None;
+            return;
+        };
+        let more = self.ed.hanja_next(&at.path, at.off + 1, end).is_some();
+        let pages = list.len().div_ceil(PER);
+        let mut sel = self.hanja_sel.min(list.len() - 1);
         let mut chosen = None;
-        let mut close = ctx.input(|i| i.key_pressed(Key::Escape));
-        let keys = [Key::Num1, Key::Num2, Key::Num3, Key::Num4, Key::Num5, Key::Num6, Key::Num7, Key::Num8, Key::Num9];
-        for (i, k) in keys.iter().enumerate() {
-            if ctx.input(|inp| inp.key_pressed(*k)) && i < list.len() {
-                chosen = Some(list[i]);
+        let (mut close, mut skip) = (false, false);
+        ctx.input(|i| {
+            close = i.key_pressed(Key::Escape);
+            skip = i.key_pressed(Key::Space);
+            if i.key_pressed(Key::ArrowDown) {
+                sel = (sel + 1).min(list.len() - 1);
             }
-        }
-        let area = egui::Area::new(egui::Id::new("hanja")).order(egui::Order::Foreground).fixed_pos(near).show(ctx, |ui| {
-            egui::Frame::new().fill(theme::PANEL).stroke(Stroke::new(1.0, theme::BORDER)).corner_radius(8).inner_margin(8).show(ui, |ui| {
-                ui.set_max_width(9.0 * 40.0);
-                ui.label(egui::RichText::new("한자 고르기 (숫자 1–9, Esc: 닫기)").size(11.0).color(theme::TEXT_DIM));
-                egui::ScrollArea::vertical().max_height(220.0).show(ui, |ui| {
-                    egui::Grid::new("hanja-grid").spacing(egui::vec2(2.0, 2.0)).show(ui, |ui| {
-                        for (i, &c) in list.iter().enumerate() {
-                            let label = if i < 9 { format!("{c}\n{}", i + 1) } else { format!("{c}\n ") };
-                            let b = egui::Button::new(egui::RichText::new(label).size(15.0).color(theme::TEXT)).min_size(egui::vec2(38.0, 40.0));
-                            if ui.add(b).clicked() {
-                                chosen = Some(c);
-                            }
-                            if i % 9 == 8 {
-                                ui.end_row();
-                            }
+            if i.key_pressed(Key::ArrowUp) {
+                sel = sel.saturating_sub(1);
+            }
+            if i.key_pressed(Key::ArrowRight) || i.key_pressed(Key::PageDown) {
+                sel = ((sel / PER + 1) * PER).min(list.len() - 1);
+            }
+            if i.key_pressed(Key::ArrowLeft) || i.key_pressed(Key::PageUp) {
+                sel = (sel / PER).saturating_sub(1) * PER;
+            }
+            if i.key_pressed(Key::Enter) {
+                chosen = Some(list[sel]);
+            }
+            let keys = [Key::Num1, Key::Num2, Key::Num3, Key::Num4, Key::Num5, Key::Num6, Key::Num7, Key::Num8, Key::Num9];
+            for (n, k) in keys.iter().enumerate() {
+                let idx = sel / PER * PER + n;
+                if i.key_pressed(*k) && idx < list.len() {
+                    chosen = Some(list[idx]);
+                }
+            }
+        });
+        let page = sel / PER;
+        // Below the letter being changed, kept inside the window.
+        let below = self.caret_screen().map(|r| r.left_bottom() + Vec2::new(-12.0, 6.0)).unwrap_or(Pos2::new(200.0, 200.0));
+        let screen = ctx.content_rect();
+        let size = Vec2::new(216.0, 64.0 + PER as f32 * 34.0);
+        let pos = Pos2::new(below.x.min(screen.right() - size.x - 8.0).max(8.0), if below.y + size.y > screen.bottom() - 8.0 { below.y - size.y - 30.0 } else { below.y });
+        let area = egui::Area::new(egui::Id::new("hanja")).order(egui::Order::Foreground).fixed_pos(pos).show(ctx, |ui| {
+            egui::Frame::new().fill(theme::PANEL).stroke(Stroke::new(1.0, theme::BORDER)).corner_radius(10).inner_margin(egui::Margin::same(8)).shadow(egui::epaint::Shadow { offset: [0, 4], blur: 16, spread: 0, color: Color32::from_black_alpha(90) }).show(ui, |ui| {
+                ui.set_width(size.x - 16.0);
+                ui.spacing_mut().item_spacing.y = 2.0;
+                ui.horizontal(|ui| {
+                    ui.label(egui::RichText::new(letter.to_string()).size(18.0).strong().color(theme::TEXT));
+                    ui.label(egui::RichText::new(if crate::hanja::reading(letter).is_some() { "한글로" } else { "한자로" }).color(theme::TEXT_DIM));
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui.add(egui::Button::new(egui::RichText::new("✕").color(theme::TEXT_DIM)).frame(false)).on_hover_text("닫기 (Esc)").clicked() {
+                            close = true;
+                        }
+                    });
+                });
+                ui.separator();
+                for (n, idx) in (page * PER..((page + 1) * PER).min(list.len())).enumerate() {
+                    let c = list[idx];
+                    let (r, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 32.0), Sense::click());
+                    if resp.hovered() {
+                        sel = idx;
+                    }
+                    if resp.clicked() {
+                        chosen = Some(c);
+                    }
+                    let p = ui.painter();
+                    if idx == sel {
+                        p.rect_filled(r, 6.0, theme::ACCENT_DIM);
+                    }
+                    let fg = if idx == sel { Color32::WHITE } else { theme::TEXT };
+                    p.text(r.left_center() + Vec2::new(12.0, 0.0), egui::Align2::CENTER_CENTER, (n + 1).to_string(), egui::FontId::proportional(12.0), if idx == sel { fg } else { theme::TEXT_DIM });
+                    p.text(r.left_center() + Vec2::new(40.0, 0.0), egui::Align2::CENTER_CENTER, c.to_string(), egui::FontId::proportional(22.0), fg);
+                    let gloss = crate::hanja::meaning(c).unwrap_or_default();
+                    p.text(r.left_center() + Vec2::new(62.0, 0.0), egui::Align2::LEFT_CENTER, gloss, egui::FontId::proportional(13.0), if idx == sel { fg } else { theme::TEXT_DIM });
+                }
+                ui.separator();
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 2.0;
+                    if pages > 1 {
+                        if ui.add_enabled(page > 0, egui::Button::new("◀").frame(false)).on_hover_text("앞쪽 (←)").clicked() {
+                            sel = (page - 1) * PER;
+                        }
+                        ui.label(egui::RichText::new(format!("{}/{}", page + 1, pages)).size(12.0).color(theme::TEXT_DIM));
+                        if ui.add_enabled(page + 1 < pages, egui::Button::new("▶").frame(false)).on_hover_text("뒤쪽 (→)").clicked() {
+                            sel = (page + 1) * PER;
+                        }
+                    }
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let tip = if more { "이 글자는 그대로 두고 다음 글자로 (Space)" } else { "그대로 두기 (Space)" };
+                        if ui.add(egui::Button::new(egui::RichText::new(if more { "건너뛰기" } else { "그대로" }).size(12.0))).on_hover_text(tip).clicked() {
+                            skip = true;
                         }
                     });
                 });
             });
         });
+        self.hanja_sel = sel;
         if area.response.clicked_elsewhere() {
             close = true;
         }
-        if let Some(c) = chosen {
-            self.ed.replace_letter(&at, c);
-            self.after_edit();
-            close = true;
+        if chosen.is_some() || skip {
+            if let Some(c) = chosen {
+                self.ed.replace_letter(&at, c);
+                self.after_edit();
+            }
+            // Selected letters go one after another.
+            match self.ed.hanja_next(&at.path, at.off + 1, end) {
+                Some((next, l)) => self.pick_hanja(next, l, end),
+                None => {
+                    self.ed.set_caret(Pos { path: at.path.clone(), off: end }, false);
+                    close = true;
+                }
+            }
         }
         if close {
+            if self.ed.selection().is_some() && self.hanja_pick.is_some() {
+                self.ed.set_caret(Pos { path: at.path.clone(), off: end }, false);
+            }
             self.hanja_pick = None;
             self.want_focus = true;
         }
@@ -2341,6 +2435,8 @@ impl eframe::App for App {
         ctx.send_viewport_cmd(egui::ViewportCommand::Title(self.title()));
         self.frames += 1;
         if self.frames == 3 && self.capture.is_some() {
+            // Screenshots for checking are not about recovery copies.
+            self.recover.clear();
             // For checking the font pickers in screenshots.
             match std::env::var("TTDOC_SHOW").as_deref() {
                 Ok("fontwin") => self.picker.open_window(),

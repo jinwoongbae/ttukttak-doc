@@ -1417,15 +1417,32 @@ mod tests {
     #[test]
     fn hanja_turns_the_letter_before_the_caret() {
         let mut e = ed("대학");
-        let (at, list) = e.hanja_target().unwrap();
+        let (at, list, _) = e.hanja_target().unwrap();
         assert_eq!(at.off, 1);
         assert!(list.contains(&'學'));
         e.replace_letter(&at, '學');
         assert_eq!(text(&e), "대學\n");
-        let (at, list) = e.hanja_target().unwrap();
+        let (at, list, _) = e.hanja_target().unwrap();
         assert_eq!(list, &['학']);
         e.replace_letter(&at, list[0]);
         assert_eq!(text(&e), "대학\n");
+    }
+
+    #[test]
+    fn hanja_goes_through_the_selected_letters() {
+        let mut e = ed("우리 대학");
+        let p = e.caret.path.clone();
+        e.set_caret(Pos { path: p.clone(), off: 2 }, false);
+        e.set_caret(Pos { path: p.clone(), off: 5 }, true);
+        // The space is passed over: 대 first, then 학.
+        let (at, _, end) = e.hanja_target().unwrap();
+        assert_eq!((at.off, end), (3, 5));
+        e.replace_letter(&at, '大');
+        let (at, _) = e.hanja_next(&p, at.off + 1, end).unwrap();
+        assert_eq!(at.off, 4);
+        e.replace_letter(&at, '學');
+        assert_eq!(text(&e), "우리 大學\n");
+        assert!(e.hanja_next(&p, 5, end).is_none());
     }
 
     #[test]

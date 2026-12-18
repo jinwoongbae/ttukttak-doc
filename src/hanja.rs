@@ -39,6 +39,16 @@ pub fn candidates(c: char) -> &'static [char] {
     t.hanja.get(&c).or_else(|| t.hangul.get(&c)).map(Vec::as_slice).unwrap_or(&[])
 }
 
+/// What a Han character means, as 훈음 ("배울 학"), when the table has it.
+pub fn meaning(_c: char) -> Option<&'static str> {
+    None
+}
+
+/// The Hangul reading of a Han character, for showing beside it.
+pub fn reading(c: char) -> Option<char> {
+    tables().hangul.get(&c).and_then(|v| v.first().copied())
+}
+
 #[cfg(test)]
 mod tests {
     #[test]

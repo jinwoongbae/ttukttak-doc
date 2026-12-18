@@ -4,7 +4,8 @@ the kHangul reading of each Han character.
 
 Each line is a Hangul syllable, a tab, and the Han characters read that way:
 first the 1,800 basic characters taught in school (source E), then the
-other KS X 1001 ones (source 0), then the rest.
+other KS X 1001 ones (source 0). Others are left out: most Korean fonts
+have no shape for them.
 
     python scripts/make_hanja.py path/to/Unihan.zip
 """
@@ -24,6 +25,9 @@ for line in text.splitlines():
     for v in value.split():
         reading, _, src = v.partition(":")
         rank = 0 if "E" in src else 1 if "0" in src else 2
+        if rank == 2:
+            # Outside KS X 1001: most Korean fonts have no shape for these.
+            continue
         by.setdefault(reading, []).append((rank, ord(ch), ch))
 out = Path(__file__).resolve().parent.parent / "src" / "hanja.txt"
 with open(out, "w", encoding="utf-8", newline="\n") as f:

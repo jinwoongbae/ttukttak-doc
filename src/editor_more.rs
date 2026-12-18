@@ -483,17 +483,26 @@ impl Editor {
 }
 
 impl Editor {
-    /// The letter 한자 변환 works on: the one selected, or the one before
-    /// the caret; its place and what it can become.
-    pub fn hanja_target(&self) -> Option<(Pos, &'static [char])> {
-        let (path, off) = match self.anchor.as_ref().filter(|a| **a != self.caret) {
-            Some(a) if a.path == self.caret.path && a.off.abs_diff(self.caret.off) == 1 => (a.path.clone(), a.off.min(self.caret.off)),
+    /// Where 한자 변환 works: the selected letters (in one paragraph), or the
+    /// letter before the caret. The first letter in it that can change, what
+    /// it can become, and where the stretch ends.
+    pub fn hanja_target(&mut self) -> Option<(Pos, &'static [char], usize)> {
+        let (path, from, to) = match self.selection() {
+            Some((a, b)) if a.path == b.path => (a.path, a.off, b.off),
             Some(_) => return None,
-            None => (self.caret.path.clone(), self.caret.off.checked_sub(1)?),
+            None => (self.caret.path.clone(), self.caret.off.checked_sub(1)?, self.caret.off),
         };
-        let c = self.doc.para(&path)?.plain_text().chars().nth(off)?;
-        let list = crate::hanja::candidates(c);
-        (!list.is_empty()).then_some((Pos { path, off }, list))
+        let (at, list) = self.hanja_next(&path, from, to)?;
+        Some((at, list, to))
+    }
+
+    /// The first letter in `from..to` of the paragraph that has 한자 (or a reading).
+    pub fn hanja_next(&self, path: &ParaPath, from: usize, to: usize) -> Option<(Pos, &'static [char])> {
+        let text = self.doc.para(path)?.plain_text();
+        text.chars().enumerate().skip(from).take(to.saturating_sub(from)).find_map(|(i, c)| {
+            let list = crate::hanja::candidates(c);
+            (!list.is_empty()).then(|| (Pos { path: path.clone(), off: i }, list))
+        })
     }
 
     /// Puts `c` in place of the letter at `at`, keeping its look; the caret goes after it.
