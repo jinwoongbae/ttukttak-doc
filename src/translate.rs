@@ -83,6 +83,29 @@ impl Service {
         }
     }
 
+    /// The service's own page on how to get an API key.
+    pub fn guide_page(self) -> Option<&'static str> {
+        match self {
+            Service::Gemini => Some("https://ai.google.dev/gemini-api/docs/api-key"),
+            Service::DeepL => Some("https://developers.deepl.com/docs/getting-started/auth"),
+            Service::Claude => Some("https://platform.claude.com/docs/en/get-started"),
+            Service::OpenAI => Some("https://help.openai.com/en/articles/4936850-where-do-i-find-my-openai-api-key"),
+            Service::Custom => None,
+        }
+    }
+
+    /// For the first-time cards: short name, tag, one line, where the key
+    /// comes from, and the whole way there in one line.
+    pub fn card(self) -> (&'static str, &'static str, &'static str, &'static str, &'static str) {
+        match self {
+            Service::Gemini => ("Gemini", "추천 · 무료", "Google 계정만 있으면 바로", "Google AI Studio", "Google 로그인 → 'Create API key' → 복사"),
+            Service::DeepL => ("DeepL", "무료", "한 달 50만 자 · 카드 등록 필요", "DeepL", "'API Free'로 가입 → 계정 → API 키 → 복사"),
+            Service::Claude => ("Claude", "유료", "긴 문서의 맥락을 잘 살려요", "Claude Console", "로그인 → 결제 등록 → API Keys → Create Key → 복사"),
+            Service::OpenAI => ("ChatGPT", "유료", "OpenAI 계정이 있다면", "OpenAI", "로그인 → 결제 등록 → Create new secret key → 복사"),
+            Service::Custom => ("내 서버", "", "Ollama 등", "", ""),
+        }
+    }
+
     /// The models to choose from, in plain words: (label, model id). The
     /// first is the default. Empty for DeepL (no choice) and Custom (typed).
     pub fn models(self) -> &'static [(&'static str, &'static str)] {

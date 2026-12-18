@@ -571,6 +571,103 @@ impl App {
         self.tr = Some(TranslateUi { whole: !has_sel, has_sel, editing_key, ..Default::default() });
     }
 
+    /// The first time, no key yet: pick a service from cards, one big button
+    /// to the page that gives the key, and the key comes in when copied.
+    fn key_onboarding(&mut self, ui: &mut egui::Ui, t: &mut TranslateUi, close: &mut bool) {
+        use crate::translate::Service;
+        if ui.input(|i| i.key_pressed(Key::Escape)) {
+            *close = true;
+        }
+        ui.add_space(2.0);
+        ui.label(egui::RichText::new("번역 서비스를 한 번만 연결하세요").size(18.0).strong().color(theme::TEXT));
+        ui.add_space(2.0);
+        ui.label(egui::RichText::new("1분이면 끝나요. 다음부터는 바로 번역됩니다.").color(theme::TEXT_DIM));
+        ui.add_space(16.0);
+        let step = |ui: &mut egui::Ui, n: &str, title: &str| {
+            ui.horizontal(|ui| {
+                let (r, _) = ui.allocate_exact_size(egui::vec2(20.0, 20.0), Sense::hover());
+                ui.painter().circle_filled(r.center(), 10.0, theme::ACCENT_DIM);
+                ui.painter().text(r.center(), egui::Align2::CENTER_CENTER, n, egui::FontId::proportional(12.0), Color32::WHITE);
+                ui.label(egui::RichText::new(title).size(14.0).strong().color(theme::TEXT));
+            });
+            ui.add_space(6.0);
+        };
+        // 1. Which service: four cards, two to a row.
+        step(ui, "1", "쓸 서비스 고르기");
+        let w = (ui.available_width() - 8.0) / 2.0;
+        for row in [[Service::Gemini, Service::DeepL], [Service::Claude, Service::OpenAI]] {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 8.0;
+                for sv in row {
+                    let (name, tag, blurb, _, _) = sv.card();
+                    let on = self.service == sv;
+                    let (r, resp) = ui.allocate_exact_size(egui::vec2(w, 58.0), Sense::click());
+                    let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+                    let p = ui.painter();
+                    let fill = if on { Color32::from_rgb(30, 58, 48) } else if resp.hovered() { theme::HOVER } else { Color32::from_rgb(40, 44, 51) };
+                    p.rect(r, 8.0, fill, Stroke::new(1.5, if on { theme::ACCENT } else { theme::BORDER }), egui::StrokeKind::Inside);
+                    p.text(r.left_top() + egui::vec2(14.0, 11.0), egui::Align2::LEFT_TOP, name, egui::FontId::proportional(15.0), theme::TEXT);
+                    p.text(r.left_top() + egui::vec2(14.0, 34.0), egui::Align2::LEFT_TOP, blurb, egui::FontId::proportional(12.0), theme::TEXT_DIM);
+                    // The tag, a pill at the top right.
+                    let g = p.layout_no_wrap(tag.into(), egui::FontId::proportional(11.0), if tag.contains("무료") { Color32::WHITE } else { theme::TEXT });
+                    let pill = Rect::from_min_size(egui::pos2(r.right() - 12.0 - g.size().x - 14.0, r.top() + 10.0), g.size() + egui::vec2(14.0, 6.0));
+                    p.rect_filled(pill, 9.0, if tag.contains("무료") { theme::ACCENT_DIM } else { Color32::from_rgb(60, 65, 74) });
+                    p.galley(pill.min + egui::vec2(7.0, 3.0), g, Color32::WHITE);
+                    if on {
+                        let c = egui::pos2(r.right() - 16.0, r.bottom() - 16.0);
+                        p.circle_filled(c, 7.0, theme::ACCENT);
+                        p.line_segment([c + egui::vec2(-3.0, 0.0), c + egui::vec2(-1.0, 2.5)], Stroke::new(1.6, Color32::WHITE));
+                        p.line_segment([c + egui::vec2(-1.0, 2.5), c + egui::vec2(3.5, -2.5)], Stroke::new(1.6, Color32::WHITE));
+                    }
+                    if resp.clicked() && !on {
+                        self.service = sv;
+                        t.editing_key = true;
+                        t.key_input.clear();
+                        t.error.clear();
+                    }
+                }
+            });
+            ui.add_space(8.0);
+        }
+        ui.add_space(10.0);
+        // 2. The key: one button to the service's own how-to page; then
+        // copy the key (it comes in by itself) or paste it.
+        let sv = self.service;
+        step(ui, "2", "API 키 받아서 넣기");
+        if let Some(page) = sv.guide_page() {
+            // Drawn here so the words sit in the middle and nothing moves on hover.
+            let (r, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 42.0), Sense::click());
+            let resp = resp.on_hover_text(page).on_hover_cursor(egui::CursorIcon::PointingHand);
+            let fill = if resp.is_pointer_button_down_on() { theme::ACCENT_DIM.gamma_multiply(0.8) } else if resp.hovered() { Color32::from_rgb(32, 112, 82) } else { theme::ACCENT_DIM };
+            ui.painter().rect(r, 6.0, fill, Stroke::new(1.0, theme::ACCENT), egui::StrokeKind::Inside);
+            ui.painter().text(r.center(), egui::Align2::CENTER_CENTER, format!("{} API 키 발급 방법 보기  ↗", sv.card().0), egui::FontId::proportional(15.0), Color32::WHITE);
+            if resp.clicked() {
+                ui.ctx().open_url(egui::OpenUrl::new_tab(page));
+            }
+        }
+        ui.add_space(8.0);
+        ui.horizontal(|ui| {
+            let edit = ui.add(egui::TextEdit::singleline(&mut t.key_input).password(true).desired_width(ui.available_width() - 70.0).hint_text("받은 키를 붙여 넣기 (복사만 해도 자동으로 들어가요)"));
+            let go = ui.add_enabled(!t.key_input.trim().is_empty(), egui::Button::new("연결").min_size(egui::vec2(62.0, 24.0))).clicked() || (edit.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)));
+            if go && !t.key_input.trim().is_empty() {
+                self.setup().key = t.key_input.trim().to_string();
+                t.key_input.clear();
+                t.editing_key = false;
+                t.notice = format!("{} 연결됐어요! 이제 번역할 수 있어요", sv.card().0);
+            }
+        });
+        ui.add_space(10.0);
+        ui.horizontal(|ui| {
+            ui.label(egui::RichText::new("🔒 키는 이 PC에만 암호화해 저장돼요").size(11.5).color(theme::TEXT_DIM));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui.add(egui::Label::new(egui::RichText::new("내 서버 쓰기 (Ollama 등)").size(11.5).color(theme::TEXT_DIM)).sense(Sense::click())).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                    self.service = Service::Custom;
+                    t.settings = true;
+                }
+            });
+        });
+    }
+
     fn setup(&mut self) -> &mut crate::translate::Setup {
         let i = crate::translate::SERVICES.iter().position(|s| *s == self.service).unwrap_or(0);
         &mut self.setups[i]
@@ -592,7 +689,7 @@ impl App {
                     t.editing_key = false;
                     t.key_input.clear();
                     t.error.clear();
-                    t.notice = format!("복사한 {} 키를 넣었습니다", sv.name());
+                    t.notice = format!("{} 연결됐어요! 이제 번역할 수 있어요", sv.card().0);
                 }
                 t.clip_seen = Some((Instant::now(), text));
             }
@@ -688,6 +785,10 @@ impl App {
             }
             let sv = self.service;
             let ready = !sv.needs_key() || !self.setup().key.is_empty();
+            if !ready && !t.settings {
+                self.key_onboarding(ui, &mut t, &mut close);
+                return;
+            }
             if t.editing_key || t.settings || !ready {
                 // Settings: the service, its key (with how to get one), the model.
                 // Come from the language question (a key is there), 취소 and Esc go back to it.
