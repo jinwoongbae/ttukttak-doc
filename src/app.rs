@@ -640,7 +640,24 @@ impl App {
             let resp = resp.on_hover_text(page).on_hover_cursor(egui::CursorIcon::PointingHand);
             let fill = if resp.is_pointer_button_down_on() { theme::ACCENT_DIM.gamma_multiply(0.8) } else if resp.hovered() { Color32::from_rgb(32, 112, 82) } else { theme::ACCENT_DIM };
             ui.painter().rect(r, 6.0, fill, Stroke::new(1.0, theme::ACCENT), egui::StrokeKind::Inside);
-            ui.painter().text(r.center(), egui::Align2::CENTER_CENTER, format!("{} API 키 발급 방법 보기  ↗", sv.card().0), egui::FontId::proportional(15.0), Color32::WHITE);
+            // The words, then a drawn "opens in the browser" mark, centred together.
+            let g = ui.painter().layout_no_wrap(format!("{} API 키 발급 방법 보기", sv.card().0), egui::FontId::proportional(15.0), Color32::WHITE);
+            let (icon, gap) = (12.0, 8.0);
+            let x0 = r.center().x - (g.size().x + gap + icon) / 2.0;
+            let ty = r.center().y - g.size().y / 2.0;
+            let gw = g.size().x;
+            ui.painter().galley(egui::pos2(x0, ty), g, Color32::WHITE);
+            let b = Rect::from_min_size(egui::pos2(x0 + gw + gap, r.center().y - icon / 2.0), egui::vec2(icon, icon));
+            let k = Stroke::new(1.5, Color32::WHITE);
+            let p = ui.painter();
+            // A box open at the top right, and an arrow leaving through it.
+            p.line_segment([egui::pos2(b.left() + 5.0, b.top()), egui::pos2(b.left(), b.top())], k);
+            p.line_segment([egui::pos2(b.left(), b.top()), egui::pos2(b.left(), b.bottom())], k);
+            p.line_segment([egui::pos2(b.left(), b.bottom()), egui::pos2(b.right(), b.bottom())], k);
+            p.line_segment([egui::pos2(b.right(), b.bottom()), egui::pos2(b.right(), b.bottom() - 5.0)], k);
+            p.line_segment([egui::pos2(b.center().x - 0.5, b.center().y + 0.5), egui::pos2(b.right() + 1.5, b.top() - 1.5)], k);
+            p.line_segment([egui::pos2(b.right() - 4.0, b.top() - 1.5), egui::pos2(b.right() + 1.5, b.top() - 1.5)], k);
+            p.line_segment([egui::pos2(b.right() + 1.5, b.top() - 1.5), egui::pos2(b.right() + 1.5, b.top() + 4.0)], k);
             if resp.clicked() {
                 ui.ctx().open_url(egui::OpenUrl::new_tab(page));
             }
