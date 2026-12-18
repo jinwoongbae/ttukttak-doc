@@ -86,8 +86,8 @@ impl Editor {
         let last = *chars.get(off.checked_sub(1)?)?;
         let same: fn(char) -> bool = if last.is_ascii_alphabetic() || last == '\'' {
             |c| c.is_ascii_alphabetic() || c == '\''
-        } else if !english_only && crate::keymap::is_hangul(last) {
-            crate::keymap::is_hangul
+        } else if !english_only && crate::features::han_eng_fix::lib::is_hangul(last) {
+            crate::features::han_eng_fix::lib::is_hangul
         } else {
             return None;
         };
@@ -99,7 +99,7 @@ impl Editor {
     /// wrong input mode, becomes what was meant. Whether anything changed.
     pub fn fix_input_mode(&mut self) -> bool {
         let Some((at, text)) = self.run_before_caret(false) else { return false };
-        let fixed = crate::keymap::fix(&text);
+        let fixed = crate::features::han_eng_fix::lib::fix(&text);
         if fixed == text {
             return false;
         }
@@ -114,9 +114,9 @@ impl Editor {
         if !text.chars().all(|c| c.is_ascii_alphabetic() || c == ' ' || c == '\'' || c == '-') || !text.chars().any(|c| c.is_ascii_alphabetic()) {
             return None;
         }
-        let mut list: Vec<String> = crate::hanja::english_candidates(&text).into_iter().map(String::from).collect();
-        let typed = crate::keymap::keys_to_hangul(&text);
-        if crate::keymap::whole_syllables(&typed.replace(' ', "")) && !list.contains(&typed) {
+        let mut list: Vec<String> = crate::features::hanja::lib::english_candidates(&text).into_iter().map(String::from).collect();
+        let typed = crate::features::han_eng_fix::lib::keys_to_hangul(&text);
+        if crate::features::han_eng_fix::lib::whole_syllables(&typed.replace(' ', "")) && !list.contains(&typed) {
             // Keys that make real Hangul and no English word: most likely the wrong mode.
             if list.is_empty() { list.insert(0, typed) } else { list.push(typed) }
         }
@@ -691,7 +691,7 @@ impl Editor {
             let text: Vec<char> = self.doc.para(&a.path)?.plain_text().chars().collect();
             let word: String = text.get(a.off..b.off)?.iter().collect();
             if b.off - a.off >= 2 {
-                let list = crate::hanja::word_candidates(&word);
+                let list = crate::features::hanja::lib::word_candidates(&word);
                 if !list.is_empty() {
                     return Some(HanjaJob { at: a.clone(), len: b.off - a.off, list: list.into_iter().map(String::from).collect(), end: b.off, word: true, english: false });
                 }
@@ -703,7 +703,7 @@ impl Editor {
         let text: Vec<char> = self.doc.para(&path)?.plain_text().chars().collect();
         for n in (2..=off.min(6)).rev() {
             let word: String = text[off - n..off].iter().collect();
-            let list = crate::hanja::word_candidates(&word);
+            let list = crate::features::hanja::lib::word_candidates(&word);
             if !list.is_empty() {
                 return Some(HanjaJob { at: Pos { path, off: off - n }, len: n, list: list.into_iter().map(String::from).collect(), end: off, word: true, english: false });
             }
@@ -715,7 +715,7 @@ impl Editor {
     pub fn hanja_next(&self, path: &ParaPath, from: usize, to: usize) -> Option<HanjaJob> {
         let text = self.doc.para(path)?.plain_text();
         text.chars().enumerate().skip(from).take(to.saturating_sub(from)).find_map(|(i, c)| {
-            let list = crate::hanja::candidates(c);
+            let list = crate::features::hanja::lib::candidates(c);
             (!list.is_empty()).then(|| HanjaJob { at: Pos { path: path.clone(), off: i }, len: 1, list: list.iter().map(|c| c.to_string()).collect(), end: to, word: false, english: false })
         })
     }

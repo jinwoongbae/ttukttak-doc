@@ -1,10 +1,10 @@
 //! Random editing on real documents: nothing may panic, the caret must stay
 //! valid, and the result must save and reopen in every format.
 
-use crate::editor::{Editor, Pos};
-use crate::fonts::FontDb;
-use crate::layout::Layouter;
-use crate::model::*;
+use crate::entities::editor::{Editor, Pos};
+use crate::shared::lib::fonts::FontDb;
+use crate::entities::document::layout::Layouter;
+use crate::entities::document::model::*;
 
 struct Rng(u64);
 impl Rng {
@@ -89,9 +89,9 @@ fn fuzz(doc: Document, seed: u64, steps: usize, fonts: &mut FontDb) -> Result<()
         }
     }
     let _ = Layouter::run(&e.doc, fonts);
-    for (fmt, w) in [("hwpx", crate::hwpx_write::write as fn(&Document) -> Result<Vec<u8>, String>), ("docx", crate::docx::write)] {
+    for (fmt, w) in [("hwpx", crate::entities::document::api::hwpx_write::write as fn(&Document) -> Result<Vec<u8>, String>), ("docx", crate::entities::document::api::docx::write)] {
         let bytes = w(&e.doc).map_err(|x| format!("{fmt} write: {x}"))?;
-        let back = if fmt == "hwpx" { crate::hwpx::read(&bytes) } else { crate::docx::read(&bytes) }.map_err(|x| format!("{fmt} reread: {x}"))?;
+        let back = if fmt == "hwpx" { crate::entities::document::api::hwpx::read(&bytes) } else { crate::entities::document::api::docx::read(&bytes) }.map_err(|x| format!("{fmt} reread: {x}"))?;
         let (a, b) = (e.doc.plain_text().replace(['\u{FFFC}', '\u{1}'], ""), back.plain_text().replace(['\u{FFFC}', '\u{1}'], ""));
         let norm = |s: &str| s.split_whitespace().collect::<String>();
         if norm(&a) != norm(&b) {
@@ -127,7 +127,7 @@ fn random_editing_on_samples() {
     let runs: usize = std::env::var("TT_FUZZ").ok().and_then(|v| v.parse().ok()).unwrap_or(1);
     for (i, f) in files.iter().enumerate() {
         if std::env::var("TT_FUZZ_FILE").is_ok_and(|w| !f.to_string_lossy().contains(&w)) { continue }
-        let Ok(doc) = crate::io::open(f) else { continue };
+        let Ok(doc) = crate::entities::document::api::open(f) else { continue };
         if doc.para_paths().len() > 3000 { continue }
         for k in 0..runs {
             let seed = 0x9E37_79B9 ^ ((i * 1000 + k) as u64 * 0x1000_0001);

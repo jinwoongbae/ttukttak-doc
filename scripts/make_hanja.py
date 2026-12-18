@@ -1,8 +1,8 @@
 """Makes the tables behind 한자 변환 (한자 키, F9):
 
-  src/hanja.txt          one line per letter: Hangul reading, Han character,
+  data/hanja.txt         one line per letter: Hangul reading, Han character,
                          meaning (훈음, e.g. "배울 학"), commonest first
-  src/hanja_words.txt.gz one line per word: Hangul, then its Han spellings
+  data/hanja_words.txt.gz one line per word: Hangul, then its Han spellings
                          run together (each as long as the word)
 
 from two sources:
@@ -25,7 +25,7 @@ from collections import defaultdict
 from pathlib import Path
 
 unihan, libhangul = sys.argv[1], sys.argv[2]
-src = Path(__file__).resolve().parent.parent / "src"
+src = Path(__file__).resolve().parent.parent / "data"
 
 # Characters Korean fonts have, with their readings (Unihan).
 readings = defaultdict(list)  # reading -> [(rank, char)]

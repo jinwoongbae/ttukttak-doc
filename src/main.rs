@@ -1,29 +1,16 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod app;
-mod docx;
-mod editor;
-mod fontpick;
-mod fonts;
+mod entities;
+mod features;
 #[cfg(test)]
 mod fuzz_tests;
-mod hanja;
-mod hwp;
-mod hwpx;
-mod hwpx_write;
-mod icons;
-mod io;
-mod keymap;
-mod layout;
-mod model;
-mod pdf;
-mod recovery;
-mod render;
-mod theme;
-mod translate;
-mod xml;
+mod shared;
 
 use std::path::PathBuf;
+
+use entities::document::{api as io, layout, render};
+use shared::lib::fonts;
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();

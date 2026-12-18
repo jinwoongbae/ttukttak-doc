@@ -5,8 +5,8 @@
 use std::collections::HashMap;
 use std::io::Read;
 
-use crate::model::*;
-use crate::xml::{self, Elem, Node};
+use crate::entities::document::model::*;
+use crate::shared::lib::xml::{self, Elem, Node};
 
 pub fn hwpunit(v: f32) -> f32 {
     v / 100.0

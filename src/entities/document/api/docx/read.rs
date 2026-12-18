@@ -19,9 +19,9 @@ use std::collections::HashMap;
 use std::io::Read as _;
 
 use super::{HIGHLIGHTS, emu, twip};
-use crate::hwpx::{parse_color, solve_spans};
-use crate::model::*;
-use crate::xml::{self, Elem};
+use crate::entities::document::api::hwpx::{parse_color, solve_spans};
+use crate::entities::document::model::*;
+use crate::shared::lib::xml::{self, Elem};
 
 /// An on/off property: present without `w:val`, or with a true value.
 fn on(e: &Elem) -> bool {

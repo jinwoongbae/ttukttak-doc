@@ -4,10 +4,10 @@
 
 use std::fmt::Write as _;
 
-use crate::fonts::FontDb;
-use crate::layout::Layout;
-use crate::model::Document;
-use crate::render::Renderer;
+use crate::shared::lib::fonts::FontDb;
+use crate::entities::document::layout::Layout;
+use crate::entities::document::model::Document;
+use crate::entities::document::render::Renderer;
 
 /// Pixels per point: 200 dpi.
 const SCALE: f32 = 200.0 / 72.0;
@@ -64,16 +64,16 @@ mod tests {
         if fonts.get("맑은 고딕", false, false).is_none() {
             return;
         }
-        let mut d = crate::model::Document::blank();
-        if let crate::model::Block::Para(p) = &mut d.sections[0].blocks[0] {
+        let mut d = crate::entities::document::model::Document::blank();
+        if let crate::entities::document::model::Block::Para(p) = &mut d.sections[0].blocks[0] {
             p.insert_text(0, "PDF 시험", 0);
         }
-        let l = crate::layout::Layouter::run(&d, &mut fonts);
+        let l = crate::entities::document::layout::Layouter::run(&d, &mut fonts);
         let pdf = super::write(&d, &l, &fonts).unwrap();
         let s = String::from_utf8_lossy(&pdf);
         assert!(s.starts_with("%PDF-1.4"));
         assert!(s.contains("/Count 1"));
         assert!(s.trim_end().ends_with("%%EOF"));
     }
-    use crate::fonts::FontDb;
+    use crate::shared::lib::fonts::FontDb;
 }

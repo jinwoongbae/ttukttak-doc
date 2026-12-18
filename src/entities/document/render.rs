@@ -4,9 +4,9 @@ use std::collections::HashMap;
 
 use tiny_skia::{FillRule, Paint, PathBuilder, Pixmap, PixmapPaint, Rect, Stroke, StrokeDash, Transform};
 
-use crate::fonts::FontDb;
-use crate::layout::{Item, PageBox};
-use crate::model::{Color, Document, LineKind};
+use crate::shared::lib::fonts::FontDb;
+use crate::entities::document::layout::{Item, PageBox};
+use crate::entities::document::model::{Color, Document, LineKind};
 
 #[derive(Default)]
 pub struct Renderer {

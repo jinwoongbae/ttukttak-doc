@@ -18,9 +18,9 @@
 use std::collections::HashMap;
 use std::io::{Cursor, Read};
 
-use crate::hwpx::para_margin;
-use crate::hwpx::{hwpunit, solve_spans};
-use crate::model::*;
+use crate::entities::document::api::hwpx::para_margin;
+use crate::entities::document::api::hwpx::{hwpunit, solve_spans};
+use crate::entities::document::model::*;
 
 // DocInfo tags (HWPTAG_BEGIN = 0x10).
 const ID_MAPPINGS: u16 = 0x11;
@@ -935,7 +935,7 @@ mod tests {
     #[test]
     fn blank_matches_hwpx() {
         let (Some(a), Some(b)) = (sample("hwplib/sample_hwp/blank.hwp"), sample("hwpxlib/testFile/tool/blank.hwpx")) else { return };
-        let (a, b) = (read(&a).unwrap(), crate::hwpx::read(&b).unwrap());
+        let (a, b) = (read(&a).unwrap(), crate::entities::document::api::hwpx::read(&b).unwrap());
         // The hwpx template is newer and has a few more styles at the end.
         assert!(a.para_styles.len() >= 12 && a.char_styles.len() >= 5);
         assert_eq!(a.para_styles[..12], b.para_styles[..12]);

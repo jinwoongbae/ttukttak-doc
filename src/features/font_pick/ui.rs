@@ -6,11 +6,11 @@ use std::collections::HashMap;
 
 use eframe::egui::{self, Color32, Rect, Sense, Stroke, TextureHandle, Vec2, pos2, vec2};
 
-use crate::fonts::{FontClass, FontDb};
-use crate::layout::Layouter;
-use crate::model::*;
-use crate::render::Renderer;
-use crate::theme;
+use crate::shared::lib::fonts::{FontClass, FontDb};
+use crate::entities::document::layout::Layouter;
+use crate::entities::document::model::*;
+use crate::entities::document::render::Renderer;
+use crate::shared::ui::theme;
 
 
 #[derive(Default)]

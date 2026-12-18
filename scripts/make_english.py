@@ -1,4 +1,4 @@
-"""Makes src/en_ko.txt.gz, the table behind turning an English word into
+"""Makes data/en_ko.txt.gz, the table behind turning an English word into
 Korean (and then 한자) with the 한자 key: one line per English word, then the
 Korean words for it, best first, tab-separated.
 
@@ -41,7 +41,7 @@ lines = []
 for en in sorted(best):
     kos = sorted(best[en], key=best[en].get)[:12]
     lines.append(en + "\t" + "\t".join(kos) + "\n")
-out = Path(__file__).resolve().parent.parent / "src" / "en_ko.txt.gz"
+out = Path(__file__).resolve().parent.parent / "data" / "en_ko.txt.gz"
 with open(out, "wb") as f:
     f.write(gzip.compress("".join(lines).encode("utf-8"), 9, mtime=0))
 print(f"wrote {out}: {len(lines)} English words")

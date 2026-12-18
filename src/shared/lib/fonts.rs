@@ -167,7 +167,7 @@ impl FontDb {
                 v.push(f.display.clone());
             }
         }
-        let korean = |n: &String| n.chars().any(|c| crate::model::Script::of(c) == crate::model::Script::Hangul);
+        let korean = |n: &String| n.chars().any(|c| crate::shared::lib::script::Script::of(c) == crate::shared::lib::script::Script::Hangul);
         v.sort_by(|a, b| korean(b).cmp(&korean(a)).then_with(|| a.to_lowercase().cmp(&b.to_lowercase())));
         v
     }
@@ -356,7 +356,7 @@ fn scan_file(p: &Path, out: &mut Vec<FaceInfo>) -> std::io::Result<()> {
                 1 | 16 => {
                     let o = s.trim().to_string();
                     if o.is_empty() {
-                    } else if o.chars().any(|c| crate::model::Script::of(c) == crate::model::Script::Hangul) {
+                    } else if o.chars().any(|c| crate::shared::lib::script::Script::of(c) == crate::shared::lib::script::Script::Hangul) {
                         hangul.get_or_insert(o.clone());
                     } else if id == 16 {
                         typo.get_or_insert(o.clone());

@@ -26,8 +26,8 @@ fn emu(v: f32) -> f32 {
 }
 
 /// Word's named highlight colors, which are all `w:highlight` can hold.
-const HIGHLIGHTS: [(&str, crate::model::Color); 16] = {
-    use crate::model::Color;
+const HIGHLIGHTS: [(&str, crate::entities::document::model::Color); 16] = {
+    use crate::entities::document::model::Color;
     [
         ("yellow", Color(255, 255, 0)),
         ("green", Color(0, 255, 0)),

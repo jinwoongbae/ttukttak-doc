@@ -5,14 +5,14 @@ use std::time::Instant;
 
 use eframe::egui::{self, Color32, Event, Key, Pos2, Rect, Sense, Stroke, TextureHandle, Vec2};
 
-use crate::editor::{Editor, ListKind, Pos};
-use crate::fonts::FontDb;
-use crate::fontpick::FontPicker;
-use crate::icons::{self, Icon};
-use crate::theme;
-use crate::layout::{Layout, Layouter};
-use crate::model::*;
-use crate::render::Renderer;
+use crate::entities::editor::{Editor, ListKind, Pos};
+use crate::shared::lib::fonts::FontDb;
+use crate::features::font_pick::ui::FontPicker;
+use crate::shared::ui::icons::{self, Icon};
+use crate::shared::ui::theme;
+use crate::entities::document::layout::{Layout, Layouter};
+use crate::entities::document::model::*;
+use crate::entities::document::render::Renderer;
 
 const GAP: f32 = 16.0;
 /// Screen points per document point at 100 %.
@@ -61,7 +61,7 @@ pub struct App {
     /// the next, while it stays at this position (End on a wrapped line).
     eol: Option<Pos>,
     /// What was last copied, with its styles, for pasting within the program.
-    clip: Option<crate::editor::RichClip>,
+    clip: Option<crate::entities::editor::RichClip>,
     /// Height of the page view, for PageUp and PageDown.
     view_h: f32,
     /// Asking before overwriting a file with things the program drops.
@@ -80,13 +80,13 @@ pub struct App {
     session: u64,
     last_autosave: Instant,
     /// 한자 변환 list: the letter's place and what it can become.
-    hanja_pick: Option<crate::editor::HanjaJob>,
+    hanja_pick: Option<crate::entities::editor::HanjaJob>,
     /// The 번역 window, while open.
     tr: Option<TranslateUi>,
     /// Each translation service's key (kept encrypted on disk), model and
     /// address, and the one in use.
-    setups: Vec<crate::translate::Setup>,
-    service: crate::translate::Service,
+    setups: Vec<crate::features::translate::api::Setup>,
+    service: crate::features::translate::api::Service,
     translate_lang: usize,
     /// The toolbar wraps onto more rows (else one row scrolls sideways),
     /// and whether the one row is wider than the window.
@@ -145,23 +145,23 @@ pub struct App {
 }
 
 /// The translation services' settings, from storage: keys come back decrypted.
-fn load_setups(saved: Option<&str>) -> Vec<crate::translate::Setup> {
+fn load_setups(saved: Option<&str>) -> Vec<crate::features::translate::api::Setup> {
     let v: serde_json::Value = saved.and_then(|s| serde_json::from_str(s).ok()).unwrap_or_default();
-    crate::translate::SERVICES
+    crate::features::translate::api::SERVICES
         .iter()
         .map(|&service| {
             let o = &v[service.id()];
             let text = |k: &str| o[k].as_str().unwrap_or_default().to_string();
-            crate::translate::Setup { service, key: crate::translate::unseal(&text("key")), model: text("model"), url: text("url") }
+            crate::features::translate::api::Setup { service, key: crate::features::translate::api::unseal(&text("key")), model: text("model"), url: text("url") }
         })
         .collect()
 }
 
 /// …and back, keys encrypted.
-fn save_setups(setups: &[crate::translate::Setup]) -> String {
+fn save_setups(setups: &[crate::features::translate::api::Setup]) -> String {
     let mut o = serde_json::Map::new();
     for st in setups {
-        let key = if st.key.is_empty() { String::new() } else { crate::translate::seal(&st.key) };
+        let key = if st.key.is_empty() { String::new() } else { crate::features::translate::api::seal(&st.key) };
         o.insert(st.service.id().into(), serde_json::json!({ "key": key, "model": st.model, "url": st.url }));
     }
     serde_json::Value::Object(o).to_string()
@@ -180,17 +180,17 @@ struct TranslateUi {
     /// The service/key/model page instead of the language question.
     settings: bool,
     /// The settings as they were on coming to that page, for 취소.
-    before: Option<(crate::translate::Service, Vec<crate::translate::Setup>)>,
+    before: Option<(crate::features::translate::api::Service, Vec<crate::features::translate::api::Setup>)>,
     key_input: String,
     error: String,
-    job: Option<(crate::translate::Job, Vec<crate::editor::Segment>)>,
-    result: Option<Vec<(crate::editor::Segment, String)>>,
+    job: Option<(crate::features::translate::api::Job, Vec<crate::entities::editor::Segment>)>,
+    result: Option<Vec<(crate::entities::editor::Segment, String)>>,
 }
 
 impl Drop for App {
     fn drop(&mut self) {
         // A clean end: this run's recovery copies are not needed.
-        crate::recovery::remove_session(self.session);
+        crate::features::recovery::model::remove_session(self.session);
     }
 }
 
@@ -201,7 +201,7 @@ impl App {
         let picker = FontPicker::new(&fonts, cc.storage.and_then(|st| st.get_string("font_favorites")));
         let mut status = String::new();
         let doc = match path {
-            Some(p) => match crate::io::open(&p) {
+            Some(p) => match crate::entities::document::api::open(&p) {
                 Ok(d) => {
                     status = skipped_message(&d);
                     d
@@ -213,7 +213,7 @@ impl App {
             },
             None => Document::blank(),
         };
-        crate::hanja::warm_up();
+        crate::features::hanja::lib::warm_up();
         // Ctrl+=/- zoom the page, not the whole interface.
         cc.egui_ctx.options_mut(|o| o.zoom_with_keyboard = false);
         let mut app = App {
@@ -243,13 +243,13 @@ impl App {
             toolbar_overflow: false,
             tr: None,
             setups: load_setups(cc.storage.and_then(|st| st.get_string("translate_setups")).as_deref()),
-            service: crate::translate::Service::from_id(&cc.storage.and_then(|st| st.get_string("translate_service")).unwrap_or_default()),
-            translate_lang: cc.storage.and_then(|st| st.get_string("translate_lang")).and_then(|v| v.parse().ok()).filter(|v: &usize| *v < crate::translate::LANGUAGES.len()).unwrap_or(1),
+            service: crate::features::translate::api::Service::from_id(&cc.storage.and_then(|st| st.get_string("translate_service")).unwrap_or_default()),
+            translate_lang: cc.storage.and_then(|st| st.get_string("translate_lang")).and_then(|v| v.parse().ok()).filter(|v: &usize| *v < crate::features::translate::api::LANGUAGES.len()).unwrap_or(1),
             count_cache: (u64::MAX, None, String::new()),
             pic_drag: None,
-            session: crate::recovery::session(),
+            session: crate::features::recovery::model::session(),
             last_autosave: Instant::now(),
-            recover: crate::recovery::leftovers(),
+            recover: crate::features::recovery::model::leftovers(),
             dragging: false,
             confirm_close: false,
             pending: None,
@@ -401,7 +401,7 @@ impl App {
     }
 
     fn close_now(&mut self) {
-        crate::recovery::remove(self.session, self.uid);
+        crate::features::recovery::model::remove(self.session, self.uid);
         self.preedit.clear();
         if self.tabs.len() == 1 {
             // The last tab becomes an empty document instead.
@@ -429,7 +429,7 @@ impl App {
 
     /// Writes recovery copies of documents with unsaved changes, every so often.
     fn autosave(&mut self) {
-        if self.last_autosave.elapsed() < crate::recovery::EVERY {
+        if self.last_autosave.elapsed() < crate::features::recovery::model::EVERY {
             return;
         }
         self.last_autosave = Instant::now();
@@ -439,9 +439,9 @@ impl App {
         }
         for (ed, uid) in docs {
             if ed.dirty {
-                let _ = crate::recovery::write(&ed.doc, self.session, uid);
+                let _ = crate::features::recovery::model::write(&ed.doc, self.session, uid);
             } else {
-                crate::recovery::remove(self.session, uid);
+                crate::features::recovery::model::remove(self.session, uid);
             }
         }
     }
@@ -478,7 +478,7 @@ impl App {
         match answer {
             Some(1) => {
                 for (copy, from) in std::mem::take(&mut self.recover) {
-                    match crate::io::open(&copy) {
+                    match crate::entities::document::api::open(&copy) {
                         Ok(mut d) => {
                             // Saving goes where the user says, never over the copy.
                             d.path = None;
@@ -493,7 +493,7 @@ impl App {
                                 self.new_tab(d, status);
                             }
                             self.ed.mark_unsaved();
-                            crate::recovery::discard(&copy);
+                            crate::features::recovery::model::discard(&copy);
                         }
                         Err(e) => self.status = e,
                     }
@@ -502,7 +502,7 @@ impl App {
             }
             Some(2) => {
                 for (copy, _) in std::mem::take(&mut self.recover) {
-                    crate::recovery::discard(&copy);
+                    crate::features::recovery::model::discard(&copy);
                 }
             }
             Some(_) => self.recover.clear(),
@@ -574,7 +574,7 @@ impl App {
     /// The first time, no key yet: pick a service from cards, one big button
     /// to the page that gives the key, and the key comes in when copied.
     fn key_onboarding(&mut self, ui: &mut egui::Ui, t: &mut TranslateUi, close: &mut bool) {
-        use crate::translate::Service;
+        use crate::features::translate::api::Service;
         if ui.input(|i| i.key_pressed(Key::Escape)) {
             *close = true;
         }
@@ -684,8 +684,8 @@ impl App {
         });
     }
 
-    fn setup(&mut self) -> &mut crate::translate::Setup {
-        let i = crate::translate::SERVICES.iter().position(|s| *s == self.service).unwrap_or(0);
+    fn setup(&mut self) -> &mut crate::features::translate::api::Setup {
+        let i = crate::features::translate::api::SERVICES.iter().position(|s| *s == self.service).unwrap_or(0);
         &mut self.setups[i]
     }
 
@@ -699,7 +699,7 @@ impl App {
             if due {
                 let text = arboard::Clipboard::new().ok().and_then(|mut c| c.get_text().ok()).unwrap_or_default();
                 let fresh = t.clip_seen.as_ref().is_none_or(|(_, old)| *old != text);
-                if fresh && let Some((sv, key)) = crate::translate::guess_key(&text) {
+                if fresh && let Some((sv, key)) = crate::features::translate::api::guess_key(&text) {
                     self.service = sv;
                     self.setup().key = key;
                     t.editing_key = false;
@@ -771,7 +771,7 @@ impl App {
                 egui::ScrollArea::vertical().max_height(380.0).show(ui, |ui| {
                     egui::Grid::new("tr-pairs").num_columns(2).striped(true).spacing(egui::vec2(16.0, 8.0)).min_col_width(330.0).max_col_width(330.0).show(ui, |ui| {
                         ui.label(egui::RichText::new("원문").strong().color(theme::TEXT_DIM));
-                        ui.label(egui::RichText::new(format!("번역 ({})", crate::translate::LANGUAGES[self.translate_lang].0)).strong().color(theme::TEXT_DIM));
+                        ui.label(egui::RichText::new(format!("번역 ({})", crate::features::translate::api::LANGUAGES[self.translate_lang].0)).strong().color(theme::TEXT_DIM));
                         ui.end_row();
                         for (seg, tr) in res {
                             ui.add(egui::Label::new(egui::RichText::new(&seg.text).color(theme::TEXT_DIM)).wrap());
@@ -819,7 +819,7 @@ impl App {
                     label(ui, "서비스");
                     let before = self.service;
                     egui::ComboBox::from_id_salt("tr-service").width(300.0).selected_text(format!("{}  ·  {}", self.service.name(), self.service.price())).show_ui(ui, |ui| {
-                        for sv in crate::translate::SERVICES {
+                        for sv in crate::features::translate::api::SERVICES {
                             ui.selectable_value(&mut self.service, sv, format!("{}  ·  {}", sv.name(), sv.price()));
                         }
                     });
@@ -829,14 +829,14 @@ impl App {
                         t.error.clear();
                     }
                     ui.end_row();
-                    if self.service == crate::translate::Service::Custom {
+                    if self.service == crate::features::translate::api::Service::Custom {
                         label(ui, "서버 주소");
                         ui.add(egui::TextEdit::singleline(&mut self.setup().url).desired_width(300.0).hint_text("http://localhost:11434/v1"));
                         ui.end_row();
                     }
                 });
                 let sv = self.service;
-                if sv == crate::translate::Service::Custom {
+                if sv == crate::features::translate::api::Service::Custom {
                     ui.label(egui::RichText::new("OpenAI 방식(chat/completions)을 따르는 서버: Ollama, LM Studio, vLLM 등. 내 PC에서 돌리면 문서가 밖으로 나가지 않습니다.").size(11.5).color(theme::TEXT_DIM));
                 }
                 if t.editing_key && !sv.steps().is_empty() {
@@ -917,7 +917,7 @@ impl App {
                             ui.add(egui::TextEdit::singleline(&mut st.model).desired_width(300.0));
                             ui.end_row();
                         }
-                    } else if sv == crate::translate::Service::Custom {
+                    } else if sv == crate::features::translate::api::Service::Custom {
                         label(ui, "모델 이름");
                         ui.add(egui::TextEdit::singleline(&mut self.setup().model).desired_width(300.0).hint_text("예: qwen3 (Ollama라면 'ollama list'에 나오는 이름)"));
                         ui.end_row();
@@ -955,8 +955,8 @@ impl App {
             }
             ui.label(egui::RichText::new("어느 언어로 번역할까요?").size(15.0).strong().color(theme::TEXT));
             ui.add_space(6.0);
-            egui::ComboBox::from_id_salt("tr-lang").width(ui.available_width()).height(400.0).selected_text(egui::RichText::new(crate::translate::LANGUAGES[self.translate_lang].0).size(14.0)).show_ui(ui, |ui| {
-                for (i, (name, en, _)) in crate::translate::LANGUAGES.iter().enumerate() {
+            egui::ComboBox::from_id_salt("tr-lang").width(ui.available_width()).height(400.0).selected_text(egui::RichText::new(crate::features::translate::api::LANGUAGES[self.translate_lang].0).size(14.0)).show_ui(ui, |ui| {
+                for (i, (name, en, _)) in crate::features::translate::api::LANGUAGES.iter().enumerate() {
                     ui.selectable_value(&mut self.translate_lang, i, format!("{name}  ({en})"));
                 }
             });
@@ -1003,7 +1003,7 @@ impl App {
                 t.error.clear();
                 let items = segs.iter().map(|s| s.text.clone()).collect();
                 let note = if self.service.takes_requests() { t.note.clone() } else { String::new() };
-                let job = crate::translate::start(self.setup().clone(), self.translate_lang, note, self.ed.doc.plain_text(), items, ctx.clone());
+                let job = crate::features::translate::api::start(self.setup().clone(), self.translate_lang, note, self.ed.doc.plain_text(), items, ctx.clone());
                 t.job = Some((job, segs));
             }
         }
@@ -1014,7 +1014,7 @@ impl App {
                 copy.apply_translation(&res, false);
                 let mut doc = copy.doc;
                 doc.path = None;
-                let lang = crate::translate::LANGUAGES[self.translate_lang].0;
+                let lang = crate::features::translate::api::LANGUAGES[self.translate_lang].0;
                 self.new_tab(doc, format!("번역본({lang})입니다. 저장해 두세요"));
                 self.ed.mark_unsaved();
                 close = true;
@@ -1060,7 +1060,7 @@ impl App {
 
     /// Shows the list for the letter at `at`, which is selected meanwhile so
     /// it is plain which one is being changed.
-    fn pick_hanja(&mut self, job: crate::editor::HanjaJob) {
+    fn pick_hanja(&mut self, job: crate::entities::editor::HanjaJob) {
         self.ed.set_caret(job.at.clone(), false);
         self.ed.set_caret(Pos { path: job.at.path.clone(), off: job.at.off + job.len }, true);
         self.hanja_pick = Some(job);
@@ -1080,7 +1080,7 @@ impl App {
         };
         // Skipping a word goes letter by letter instead; skipping a letter, on to the next.
         let more = !job.english && (job.word || self.ed.hanja_next(&at.path, at.off + 1, end).is_some());
-        let to_hangul = from.chars().any(|c| crate::hanja::reading(c).is_some());
+        let to_hangul = from.chars().any(|c| crate::features::hanja::lib::reading(c).is_some());
         let pages = list.len().div_ceil(PER);
         let mut sel = self.hanja_sel.min(list.len() - 1);
         let mut chosen = None;
@@ -1116,8 +1116,8 @@ impl App {
         let below = self.caret_screen().map(|r| r.left_bottom() + Vec2::new(-12.0, 6.0)).unwrap_or(Pos2::new(200.0, 200.0));
         let screen = ctx.content_rect();
         // English: the Korean word, with its 한자 beside it when it has one.
-        let gloss_of = |c: &str| if job.english { crate::hanja::word_candidates(c).first().map(|h| h.to_string()).unwrap_or_default() } else { crate::hanja::gloss(c) };
-        let wide = job.word || list.iter().any(|c| !crate::hanja::gloss(c).is_empty() && crate::hanja::gloss(c).chars().count() > 8);
+        let gloss_of = |c: &str| if job.english { crate::features::hanja::lib::word_candidates(c).first().map(|h| h.to_string()).unwrap_or_default() } else { crate::features::hanja::lib::gloss(c) };
+        let wide = job.word || list.iter().any(|c| !crate::features::hanja::lib::gloss(c).is_empty() && crate::features::hanja::lib::gloss(c).chars().count() > 8);
         let size = Vec2::new(if wide { 300.0 } else { 216.0 }, 64.0 + PER as f32 * 34.0);
         let pos = Pos2::new(below.x.min(screen.right() - size.x - 8.0).max(8.0), if below.y + size.y > screen.bottom() - 8.0 { below.y - size.y - 30.0 } else { below.y });
         let area = egui::Area::new(egui::Id::new("hanja")).order(egui::Order::Foreground).fixed_pos(pos).show(ctx, |ui| {
@@ -1206,9 +1206,9 @@ impl App {
                 self.ed.replace_text(at, job.len, c);
                 self.after_edit();
                 let n = c.chars().count();
-                let list: Vec<String> = crate::hanja::word_candidates(c).into_iter().map(String::from).collect();
+                let list: Vec<String> = crate::features::hanja::lib::word_candidates(c).into_iter().map(String::from).collect();
                 if !list.is_empty() {
-                    self.pick_hanja(crate::editor::HanjaJob { at: at.clone(), len: n, list, end: at.off + n, word: true, english: false });
+                    self.pick_hanja(crate::entities::editor::HanjaJob { at: at.clone(), len: n, list, end: at.off + n, word: true, english: false });
                     close = false;
                 }
             }
@@ -1248,7 +1248,7 @@ impl App {
         let sel = self.ed.selection();
         if self.count_cache.0 != self.ed.version || self.count_cache.1 != sel {
             let (text, what) = if sel.is_some() { (self.ed.selected_text(), "선택") } else { (self.ed.doc.plain_text(), "글자") };
-            let (all, no_space) = crate::editor::count_letters(&text);
+            let (all, no_space) = crate::entities::editor::count_letters(&text);
             self.count_cache = (self.ed.version, sel, format!("{what} {all}자 (공백 빼고 {no_space}자)"));
         }
         self.count_cache.2.clone()
@@ -1301,7 +1301,7 @@ impl App {
             self.switch_to(i);
             return;
         }
-        match crate::io::open(&p) {
+        match crate::entities::document::api::open(&p) {
             Ok(d) => {
                 self.remember_file(&p);
                 let status = skipped_message(&d);
@@ -1322,10 +1322,10 @@ impl App {
         match self.ed.doc.path.clone() {
             // Writing over the file would drop what the program cannot keep
             // (equations, drawings, footnotes …): asked first.
-            Some(_) if !ask && crate::io::can_save(self.ed.doc.path.as_ref().unwrap()) && !self.ed.doc.skipped.is_empty() => {
+            Some(_) if !ask && crate::entities::document::api::can_save(self.ed.doc.path.as_ref().unwrap()) && !self.ed.doc.skipped.is_empty() => {
                 self.confirm_lossy = true;
             }
-            Some(p) if !ask && crate::io::can_save(&p) => {
+            Some(p) if !ask && crate::entities::document::api::can_save(&p) => {
                 self.write_to(p);
             }
             _ => self.choose_format = true,
@@ -1353,14 +1353,14 @@ impl App {
     }
 
     fn write_to(&mut self, p: PathBuf) -> bool {
-        match crate::io::save(&self.ed.doc, &p) {
+        match crate::entities::document::api::save(&self.ed.doc, &p) {
             Ok(()) => {
                 self.ed.doc.path = Some(p.clone());
                 self.ed.doc.format = Format::from_path(&p);
                 // What could not be kept is not in the saved file either.
                 self.ed.doc.skipped.clear();
                 self.ed.saved();
-                crate::recovery::remove(self.session, self.uid);
+                crate::features::recovery::model::remove(self.session, self.uid);
                 self.remember_file(&p);
                 self.status = format!("저장했습니다: {}", p.display());
                 true
@@ -1515,7 +1515,7 @@ impl App {
         };
         let Some(path) = path else { return };
         let layout = Layouter::run(&self.ed.doc, &mut self.fonts);
-        match crate::pdf::write(&self.ed.doc, &layout, &self.fonts).and_then(|b| std::fs::write(&path, b).map_err(|e| e.to_string())) {
+        match crate::entities::document::api::pdf::write(&self.ed.doc, &layout, &self.fonts).and_then(|b| std::fs::write(&path, b).map_err(|e| e.to_string())) {
             Ok(()) => {
                 self.status = format!("PDF를 만들었습니다: {}", path.display());
                 if print {
@@ -1589,9 +1589,9 @@ impl App {
         let line = &self.layout.lines[li];
         let at_eol = self.eol.as_ref() == Some(&self.ed.caret);
         let x = self.goal_x.unwrap_or_else(|| if at_eol { *line.xs.last().unwrap_or(&0.0) } else { line.xs[(self.ed.caret.off - line.start).min(line.xs.len() - 1)] });
-        let key = |l: &crate::layout::LineBox| (l.page, l.y);
+        let key = |l: &crate::entities::document::layout::LineBox| (l.page, l.y);
         let here = key(line);
-        let beyond = |l: &crate::layout::LineBox| {
+        let beyond = |l: &crate::entities::document::layout::LineBox| {
             let k = key(l);
             if dir > 0 { k.0 > here.0 || (k.0 == here.0 && k.1 > here.1 + 0.5) } else { k.0 < here.0 || (k.0 == here.0 && k.1 < here.1 - 0.5) }
         };
@@ -2338,7 +2338,7 @@ impl App {
                         self.ed.restyle_paras(&|p| p.align = a);
                     }
                 }
-                let mark = self.ed.doc.para(&self.ed.caret.path).and_then(|p| crate::editor::list_mark(&p.plain_text())).map(|m| m.0);
+                let mark = self.ed.doc.para(&self.ed.caret.path).and_then(|p| crate::entities::editor::list_mark(&p.plain_text())).map(|m| m.0);
                 if small_icon(ui, Icon::Bullets, mark == Some(ListKind::Bullet), "글머리표 (•)").clicked() {
                     self.ed.toggle_list(ListKind::Bullet);
                     self.after_edit();
@@ -2371,8 +2371,8 @@ impl App {
                 }
                 let kind = self.ed.para_kind_here();
                 let mut pick_kind = None;
-                egui::ComboBox::from_id_salt("parakind").width(64.0).selected_text(kind.map(|k| crate::editor::PARA_KINDS[k].0).unwrap_or("모양")).show_ui(ui, |ui| {
-                    for (i, k) in crate::editor::PARA_KINDS.iter().enumerate() {
+                egui::ComboBox::from_id_salt("parakind").width(64.0).selected_text(kind.map(|k| crate::entities::editor::PARA_KINDS[k].0).unwrap_or("모양")).show_ui(ui, |ui| {
+                    for (i, k) in crate::entities::editor::PARA_KINDS.iter().enumerate() {
                         if ui.selectable_label(kind == Some(i), egui::RichText::new(k.0).size(11.0 + k.1 * 0.25).strong()).clicked() {
                             pick_kind = Some(i);
                         }
@@ -3183,14 +3183,14 @@ impl eframe::App for App {
         // 쪽 추가 checked: two pages, then a new one put after the first.
         if self.capture.is_some() && std::env::var("TTDOC_SHOW").as_deref() == Ok("addpage") {
             if self.frames == 8 {
-                self.ed.set_caret(Pos { path: crate::model::ParaPath(vec![0, 1]), off: 0 }, false);
+                self.ed.set_caret(Pos { path: crate::entities::document::model::ParaPath(vec![0, 1]), off: 0 }, false);
                 self.page_break();
             }
             if self.frames == 10 {
                 self.zoom = 0.35;
             }
             if self.frames == 12 {
-                self.ed.set_caret(Pos { path: crate::model::ParaPath(vec![0, 0]), off: 0 }, false);
+                self.ed.set_caret(Pos { path: crate::entities::document::model::ParaPath(vec![0, 0]), off: 0 }, false);
                 self.add_page();
             }
         }

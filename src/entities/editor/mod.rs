@@ -1,8 +1,7 @@
 //! Editing: caret and selection, typing, deleting, styles, undo.
 
-use crate::model::*;
+use crate::entities::document::model::*;
 
-#[path = "editor_more.rs"]
 mod more;
 pub use more::*;
 
@@ -1379,8 +1378,8 @@ mod tests {
         let dir = std::env::temp_dir();
         for ext in ["hwpx", "docx"] {
             let path = dir.join(format!("tt-insert-test.{ext}"));
-            crate::io::save(&e.doc, &path).unwrap();
-            let d = crate::io::open(&path).unwrap();
+            crate::entities::document::api::save(&e.doc, &path).unwrap();
+            let d = crate::entities::document::api::open(&path).unwrap();
             let paras: Vec<&Para> = d.sections[0].blocks.iter().filter_map(|b| if let Block::Para(p) = b { Some(p) } else { None }).collect();
             assert_eq!(paras.len(), 2, "{ext}");
             assert_eq!(paras[0].plain_text(), "앞쪽", "{ext}");
@@ -1402,8 +1401,8 @@ mod tests {
         e.set_page(page.clone(), true);
         for ext in ["hwpx", "docx"] {
             let path = std::env::temp_dir().join(format!("tt-page-test.{ext}"));
-            crate::io::save(&e.doc, &path).unwrap();
-            let d = crate::io::open(&path).unwrap();
+            crate::entities::document::api::save(&e.doc, &path).unwrap();
+            let d = crate::entities::document::api::open(&path).unwrap();
             let got = &d.sections[0].page;
             for (a, b, what) in [(got.width, page.width, "width"), (got.height, page.height, "height"), (got.left, page.left, "left"), (got.right, page.right, "right"), (got.top, page.top, "top"), (got.bottom, page.bottom, "bottom")] {
                 assert!((a - b).abs() < 0.5, "{ext} {what}: {a} vs {b}");

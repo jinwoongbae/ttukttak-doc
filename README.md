@@ -71,7 +71,7 @@ PC에 없는 글꼴은 비슷한 글꼴로 대신합니다. 함초롬바탕·한
 
 F8(또는 툴바의 "한/영")을 누르면 커서 앞 낱말이나 고른 글자를 반대 자판으로 고칩니다(eogkr ↔ 대학, ㅗ디ㅣㅐ ↔ hello). 두벌식 자판 기준입니다.
 
-자료는 libhangul의 한자 사전(BSD-3-Clause)과 Unicode의 Unihan에서 만든 `src/hanja.txt`, `src/hanja_words.txt.gz`, kengdic(LGPL 2.0 이상)에서 만든 `src/en_ko.txt.gz`입니다. 라이선스: [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md). 다시 만들려면 `python scripts/make_hanja.py Unihan.zip hanja.txt`, `python scripts/make_english.py kengdic.tsv`.
+자료는 libhangul의 한자 사전(BSD-3-Clause)과 Unicode의 Unihan에서 만든 `data/hanja.txt`, `data/hanja_words.txt.gz`, kengdic(LGPL 2.0 이상)에서 만든 `data/en_ko.txt.gz`입니다. 라이선스: [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md). 다시 만들려면 `python scripts/make_hanja.py Unihan.zip hanja.txt`, `python scripts/make_english.py kengdic.tsv`.
 
 ## 배포용 묶음 만들기
 

@@ -2,8 +2,8 @@
 //! paragraphs and tables, and breaks pages. The result is a list of things
 //! to draw per page plus line boxes for putting the caret and hit testing.
 
-use crate::fonts::{FontDb, FontRef};
-use crate::model::*;
+use crate::shared::lib::fonts::{FontDb, FontRef};
+use crate::entities::document::model::*;
 
 #[derive(Clone, Debug)]
 pub enum Item {

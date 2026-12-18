@@ -6,7 +6,7 @@
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
-use crate::model::Document;
+use crate::entities::document::model::Document;
 
 /// How often unsaved documents are copied.
 pub const EVERY: Duration = Duration::from_secs(30);
@@ -31,7 +31,7 @@ fn copy_path(session: u64, uid: u64) -> Option<PathBuf> {
 pub fn write(doc: &Document, session: u64, uid: u64) -> Result<(), String> {
     let p = copy_path(session, uid).ok_or("no folder for recovery copies")?;
     std::fs::create_dir_all(p.parent().unwrap()).map_err(|e| e.to_string())?;
-    crate::io::save(doc, &p)?;
+    crate::entities::document::api::save(doc, &p)?;
     let from = doc.path.as_ref().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
     std::fs::write(p.with_extension("from"), from).map_err(|e| e.to_string())
 }

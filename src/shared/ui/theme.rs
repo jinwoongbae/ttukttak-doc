@@ -2,7 +2,7 @@
 
 use eframe::egui::{self, Color32, CornerRadius, FontId, Stroke, TextStyle, Visuals};
 
-use crate::fonts::FontDb;
+use crate::shared::lib::fonts::FontDb;
 
 pub const ACCENT: Color32 = Color32::from_rgb(38, 176, 124);
 pub const ACCENT_DIM: Color32 = Color32::from_rgb(26, 92, 68);
@@ -42,7 +42,7 @@ fn install_font(ctx: &egui::Context, fonts: &FontDb) {
     }
     defs.font_data.insert(
         TITLE.into(),
-        egui::FontData::from_static(include_bytes!("../assets/brand/fonts/Ttukttak-Bold-ui.ttf")).into(),
+        egui::FontData::from_static(include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/assets/brand/fonts/Ttukttak-Bold-ui.ttf"))).into(),
     );
     let mut title = vec![TITLE.to_string()];
     title.extend(defs.families.get(&egui::FontFamily::Proportional).cloned().unwrap_or_default());

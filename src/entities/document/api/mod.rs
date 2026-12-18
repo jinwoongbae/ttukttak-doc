@@ -1,15 +1,21 @@
 //! Opening and saving documents by file type.
 
+pub mod docx;
+pub mod hwp;
+pub mod hwpx;
+pub mod hwpx_write;
+pub mod pdf;
+
 use std::path::Path;
 
-use crate::model::{Document, Format};
+use crate::entities::document::model::{Document, Format};
 
 pub fn open(path: &Path) -> Result<Document, String> {
     let bytes = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
     let mut doc = match sniff(&bytes).or_else(|| Format::from_path(path)) {
-        Some(Format::Hwpx) => crate::hwpx::read(&bytes)?,
-        Some(Format::Hwp) => crate::hwp::read(&bytes)?,
-        Some(Format::Docx) => crate::docx::read(&bytes)?,
+        Some(Format::Hwpx) => crate::entities::document::api::hwpx::read(&bytes)?,
+        Some(Format::Hwp) => crate::entities::document::api::hwp::read(&bytes)?,
+        Some(Format::Docx) => crate::entities::document::api::docx::read(&bytes)?,
         None => return Err("지원하지 않는 파일입니다 (hwp, hwpx, docx)".into()),
     };
     doc.path = Some(path.to_path_buf());
@@ -43,8 +49,8 @@ pub fn can_save(path: &Path) -> bool {
 
 pub fn save(doc: &Document, path: &Path) -> Result<(), String> {
     let bytes: Vec<u8> = match Format::from_path(path) {
-        Some(Format::Hwpx) => crate::hwpx_write::write(doc)?,
-        Some(Format::Docx) => crate::docx::write(doc)?,
+        Some(Format::Hwpx) => crate::entities::document::api::hwpx_write::write(doc)?,
+        Some(Format::Docx) => crate::entities::document::api::docx::write(doc)?,
         _ => return Err("hwpx 또는 docx로 저장할 수 있습니다".into()),
     };
     // Written beside the file first and then put in its place, so a failure

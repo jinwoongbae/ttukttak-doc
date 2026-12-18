@@ -1,5 +1,5 @@
 use super::*;
-use crate::model::*;
+use crate::entities::document::model::*;
 
 fn sample_dir() -> Option<std::path::PathBuf> {
     let d = std::path::PathBuf::from(std::env::var("TT_SAMPLES").ok()?).join("python-docx");
@@ -314,7 +314,7 @@ fn writes_hwpx_samples_as_docx() {
         if !p.extension().is_some_and(|x| x == "hwpx") {
             continue;
         }
-        let Ok(d) = crate::hwpx::read(&std::fs::read(&p).unwrap()) else { continue };
+        let Ok(d) = crate::entities::document::api::hwpx::read(&std::fs::read(&p).unwrap()) else { continue };
         let w = write(&d).unwrap_or_else(|e| panic!("{}: {e}", p.display()));
         let r = read(&w).unwrap_or_else(|e| panic!("{}: {e}", p.display()));
         assert_eq!(r.plain_text(), shown_text(&d), "{}", p.display());

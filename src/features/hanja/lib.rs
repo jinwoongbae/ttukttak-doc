@@ -6,9 +6,9 @@ use std::collections::HashMap;
 use std::io::Read;
 use std::sync::OnceLock;
 
-const LETTERS: &str = include_str!("hanja.txt");
-const WORDS: &[u8] = include_bytes!("hanja_words.txt.gz");
-const ENGLISH: &[u8] = include_bytes!("en_ko.txt.gz");
+const LETTERS: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/data/hanja.txt"));
+const WORDS: &[u8] = include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/data/hanja_words.txt.gz"));
+const ENGLISH: &[u8] = include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/data/en_ko.txt.gz"));
 
 struct Letters {
     hanja: HashMap<char, Vec<char>>,
