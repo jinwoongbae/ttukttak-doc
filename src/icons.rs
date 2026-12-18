@@ -26,6 +26,7 @@ pub enum Icon {
     IndentMore,
     Picture,
     PageBreak,
+    AddPage,
     Symbol,
     Date,
     PageSetup,
@@ -211,6 +212,13 @@ pub fn paint(p: &Painter, r: Rect, icon: Icon, color: Color32, accent: Color32) 
             p.add(Shape::convex_polygon(vec![at(5.0, 17.0), at(10.0, 10.5), at(14.0, 17.0)], color.gamma_multiply(0.8), Stroke::NONE));
             p.add(Shape::convex_polygon(vec![at(11.0, 17.0), at(15.0, 12.5), at(19.0, 17.0)], accent, Stroke::NONE));
             p.circle_filled(at(16.5, 8.8), 1.7 * s, accent);
+        }
+        Icon::AddPage => {
+            // A new sheet in front of the one behind, with a plus.
+            poly(&[(8.0, 7.0), (8.0, 3.0), (20.0, 3.0), (20.0, 17.0), (16.0, 17.0)], false, thin);
+            poly(&[(4.0, 7.0), (16.0, 7.0), (16.0, 21.0), (4.0, 21.0)], true, st);
+            line(at(10.0, 10.5), at(10.0, 17.5), Stroke::new(st.width, accent));
+            line(at(6.5, 14.0), at(13.5, 14.0), Stroke::new(st.width, accent));
         }
         Icon::PageBreak => {
             // The bottom of one page, a dashed cut, the top of the next.

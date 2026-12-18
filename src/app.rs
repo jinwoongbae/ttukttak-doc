@@ -2492,6 +2492,9 @@ impl App {
         if tool_button(ui, Icon::Picture, "그림", "그림 넣기 (png, jpg, bmp, gif)").clicked() {
             self.insert_picture();
         }
+        if tool_button(ui, Icon::AddPage, "쪽 추가", "쪽 추가: 지금 쪽 바로 뒤에 빈 쪽을 넣고 그리로 갑니다\n(지금 쪽의 글은 그대로)").clicked() {
+            self.add_page();
+        }
         if tool_button(ui, Icon::PageBreak, "쪽 나눔", "쪽 나누기: 여기서 다음 쪽으로 넘기기 (Ctrl+Enter)").clicked() {
             self.page_break();
         }
@@ -2665,6 +2668,17 @@ impl App {
         self.renderer.forget_image(i);
         self.after_edit();
         self.want_focus = true;
+    }
+
+    /// 쪽 추가: an empty page right after the caret's page.
+    fn add_page(&mut self) {
+        let here = self.layout.caret(&self.ed.caret.path, self.ed.caret.off).map(|c| c.0).unwrap_or(0);
+        // Where the next page's body text begins, if there is a next page.
+        let next = self.layout.lines.iter().find(|l| l.page == here + 1 && l.path.0.get(1).is_some_and(|&b| b < usize::MAX - 2)).map(|l| Pos { path: l.path.clone(), off: l.start });
+        self.ed.add_page(next);
+        self.after_edit();
+        self.status = format!("{}쪽 뒤에 빈 쪽을 넣었습니다", here + 1);
+        self.doc_focus = true;
     }
 
     fn page_break(&mut self) {
@@ -3164,6 +3178,20 @@ impl eframe::App for App {
                     self.ed.insert(line);
                 }
                 ctx.memory_mut(|m| m.request_focus(egui::Id::new("document")));
+            }
+        }
+        // 쪽 추가 checked: two pages, then a new one put after the first.
+        if self.capture.is_some() && std::env::var("TTDOC_SHOW").as_deref() == Ok("addpage") {
+            if self.frames == 8 {
+                self.ed.set_caret(Pos { path: crate::model::ParaPath(vec![0, 1]), off: 0 }, false);
+                self.page_break();
+            }
+            if self.frames == 10 {
+                self.zoom = 0.35;
+            }
+            if self.frames == 12 {
+                self.ed.set_caret(Pos { path: crate::model::ParaPath(vec![0, 0]), off: 0 }, false);
+                self.add_page();
             }
         }
         if self.frames == 5 && self.capture.is_some() && std::env::var("TTDOC_SHOW").as_deref() == Ok("hanja") {

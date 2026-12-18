@@ -1341,6 +1341,32 @@ mod tests {
     }
 
     #[test]
+    fn add_page_puts_an_empty_page_after_this_one() {
+        let texts = |e: &Editor| e.doc.sections[0].blocks.iter().filter_map(|b| if let Block::Para(p) = b { Some((p.plain_text(), e.doc.para_styles[p.ps].page_break_before)) } else { None }).collect::<Vec<_>>();
+        // Two pages; the caret on the first. The new page goes between them.
+        let mut e = ed("첫쪽둘째쪽");
+        e.set_caret(Pos { path: ParaPath(vec![0, 0]), off: 2 }, false);
+        assert!(e.page_break());
+        e.set_caret(Pos { path: ParaPath(vec![0, 0]), off: 1 }, false);
+        assert!(e.add_page(Some(Pos { path: ParaPath(vec![0, 1]), off: 0 })));
+        assert_eq!(texts(&e), vec![("첫쪽".to_string(), false), (String::new(), true), ("둘째쪽".to_string(), true)]);
+        assert_eq!(e.caret.path.0, vec![0, 1]);
+        // On the last page: one more at the end.
+        e.set_caret(Pos { path: ParaPath(vec![0, 2]), off: 0 }, false);
+        e.add_page(None);
+        assert_eq!(texts(&e).len(), 4);
+        assert_eq!(texts(&e)[3], (String::new(), true));
+        assert_eq!(e.caret.path.0, vec![0, 3]);
+        // A paragraph running onto the next page is cut where that page begins.
+        let mut e = ed("가나다라마바");
+        e.add_page(Some(Pos { path: ParaPath(vec![0, 0]), off: 4 }));
+        assert_eq!(texts(&e), vec![("가나다라".to_string(), false), (String::new(), true), ("마바".to_string(), true)]);
+        // One step back undoes it all.
+        e.undo();
+        assert_eq!(texts(&e), vec![("가나다라마바".to_string(), false)]);
+    }
+
+    #[test]
     fn page_break_and_picture_survive_saving() {
         let mut e = ed("앞쪽뒤쪽");
         e.set_caret(Pos { path: ParaPath(vec![0, 0]), off: 2 }, false);
