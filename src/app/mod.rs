@@ -315,6 +315,63 @@ impl eframe::App for App {
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        self.outside_events(&ctx);
+        ctx.send_viewport_cmd(egui::ViewportCommand::Title(self.title()));
+        self.frames += 1;
+        self.checks(&ctx);
+        if self.capture.is_some() {
+            self.capture_frame(&ctx);
+        }
+
+        let doc_id = egui::Id::new("document");
+        if ctx.memory(|m| m.has_focus(doc_id)) {
+            self.doc_focus = true;
+        }
+        egui::Panel::top("toolbar").frame(egui::Frame::new().fill(theme::PANEL).stroke(Stroke::new(1.0, theme::BORDER))).show(ui, |ui| {
+            self.toolbar(ui);
+            ui.add_space(2.0);
+        });
+        egui::Panel::top("tabs").frame(egui::Frame::new().fill(theme::PANEL_DARK).stroke(Stroke::new(1.0, theme::BORDER)).inner_margin(egui::Margin::symmetric(0, 1))).show(ui, |ui| self.tab_bar(ui));
+        // File shortcuts work wherever the focus is.
+        if !ctx.memory(|m| m.has_focus(egui::Id::new("document"))) {
+            self.file_shortcuts(&ctx);
+        }
+        if self.find.is_some() {
+            egui::Panel::top("find").frame(egui::Frame::new().fill(theme::PANEL_DARK).inner_margin(egui::Margin::symmetric(10, 6))).show(ui, |ui| self.find_bar(ui));
+        }
+        egui::Panel::bottom("status").frame(egui::Frame::new().fill(theme::PANEL_DARK).inner_margin(egui::Margin::symmetric(10, 3))).show(ui, |ui| self.status_bar.show(ui, &mut self.ed, &self.layout, &self.status, &mut self.zoom));
+        // Toolbar buttons hand the keyboard back to the document, so the caret
+        // stays and typing goes on (with the new size, bold and so on). Text
+        // fields such as the size box keep it.
+        if self.doc_focus && !self.picker.is_open() && !self.confirm_close && !self.choose_format && self.page_dlg.is_none() {
+            self.focus_back(&ctx, doc_id);
+        }
+        self.relayout();
+        egui::CentralPanel::no_frame().show(ui, |ui| {
+            ui.painter().rect_filled(ui.max_rect(), 0.0, theme::DESK);
+            self.pages(ui, &ctx);
+        });
+        self.font_window(&ctx);
+        self.relayout();
+
+        self.format_window(&ctx);
+        self.lossy_window(&ctx);
+        self.header_window(&ctx);
+        self.hanja_window(&ctx);
+        self.translate_window(&ctx);
+        self.recover_window(&ctx);
+        self.autosave();
+        self.page_window(&ctx);
+        if self.confirm_close {
+            self.close_window(&ctx);
+        }
+    }
+}
+
+impl App {
+    /// What comes from outside the window this frame: files dropped on it,
+    /// the close button, a click while composing, the 한자 key, the focus.
+    fn outside_events(&mut self, ctx: &egui::Context) {
         // Files dropped on the window.
         let dropped: Vec<PathBuf> = ctx.input(|i| i.raw.dropped_files.iter().map(|f| f.path().to_path_buf()).filter(|p| !p.as_os_str().is_empty()).collect());
         for p in dropped {
@@ -344,91 +401,76 @@ impl eframe::App for App {
         if std::mem::take(&mut self.want_focus) {
             ctx.memory_mut(|m| m.request_focus(egui::Id::new("document")));
         }
-        ctx.send_viewport_cmd(egui::ViewportCommand::Title(self.title()));
-        self.frames += 1;
-        self.checks(&ctx);
-        if let Some(out) = self.capture.clone() {
-            self.allow_close = true;
-            if self.frames == 45 {
-                let c2 = ctx.clone();
-                ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(egui::ScreenshotCallback::new(move |img| {
-                    let [w, h] = img.resolution();
-                    let bytes: Vec<u8> = img.pixels().iter().flat_map(|c| c.to_array()).collect();
-                    if let Some(buf) = image::RgbaImage::from_raw(w as u32, h as u32, bytes) {
-                        let _ = buf.save(&out);
-                    }
-                    c2.send_viewport_cmd(egui::ViewportCommand::Close);
-                    c2.request_repaint();
-                })));
-            }
-            ctx.request_repaint();
-        }
+    }
 
-        let doc_id = egui::Id::new("document");
-        if ctx.memory(|m| m.has_focus(doc_id)) {
-            self.doc_focus = true;
+    /// A checking run (--capture): a screenshot of the 45th frame, then quit.
+    fn capture_frame(&mut self, ctx: &egui::Context) {
+        let Some(out) = self.capture.clone() else { return };
+        self.allow_close = true;
+        if self.frames == 45 {
+            let c2 = ctx.clone();
+            ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(egui::ScreenshotCallback::new(move |img| {
+                let [w, h] = img.resolution();
+                let bytes: Vec<u8> = img.pixels().iter().flat_map(|c| c.to_array()).collect();
+                if let Some(buf) = image::RgbaImage::from_raw(w as u32, h as u32, bytes) {
+                    let _ = buf.save(&out);
+                }
+                c2.send_viewport_cmd(egui::ViewportCommand::Close);
+                c2.request_repaint();
+            })));
         }
-        egui::Panel::top("toolbar").frame(egui::Frame::new().fill(theme::PANEL).stroke(Stroke::new(1.0, theme::BORDER))).show(ui, |ui| {
-            self.toolbar(ui);
-            ui.add_space(2.0);
-        });
-        egui::Panel::top("tabs").frame(egui::Frame::new().fill(theme::PANEL_DARK).stroke(Stroke::new(1.0, theme::BORDER)).inner_margin(egui::Margin::symmetric(0, 1))).show(ui, |ui| self.tab_bar(ui));
-        // File shortcuts work wherever the focus is.
-        if !ctx.memory(|m| m.has_focus(egui::Id::new("document"))) {
-            let cmd = egui::Modifiers::COMMAND;
-            let shift_cmd = egui::Modifiers::COMMAND | egui::Modifiers::SHIFT;
-            if ctx.input_mut(|i| i.consume_key(shift_cmd, Key::S)) {
-                self.save(true);
-            } else if ctx.input_mut(|i| i.consume_key(cmd, Key::S)) {
-                self.save(false);
-            }
-            if ctx.input_mut(|i| i.consume_key(cmd, Key::O)) {
-                self.open_dialog();
-            }
-            if ctx.input_mut(|i| i.consume_key(cmd, Key::N)) {
-                self.new_doc();
-            }
-            if ctx.input_mut(|i| i.consume_key(cmd, Key::W)) {
-                self.close_tab(self.cur);
-            }
-            if ctx.input_mut(|i| i.consume_key(cmd, Key::P)) {
-                self.export_pdf(true);
-            }
+        ctx.request_repaint();
+    }
+
+    /// The file keys (save, open, new, close, print) when the document has
+    /// not taken them.
+    fn file_shortcuts(&mut self, ctx: &egui::Context) {
+        let cmd = egui::Modifiers::COMMAND;
+        let shift_cmd = egui::Modifiers::COMMAND | egui::Modifiers::SHIFT;
+        if ctx.input_mut(|i| i.consume_key(shift_cmd, Key::S)) {
+            self.save(true);
+        } else if ctx.input_mut(|i| i.consume_key(cmd, Key::S)) {
+            self.save(false);
         }
-        if self.find.is_some() {
-            egui::Panel::top("find").frame(egui::Frame::new().fill(theme::PANEL_DARK).inner_margin(egui::Margin::symmetric(10, 6))).show(ui, |ui| self.find_bar(ui));
+        if ctx.input_mut(|i| i.consume_key(cmd, Key::O)) {
+            self.open_dialog();
         }
-        egui::Panel::bottom("status").frame(egui::Frame::new().fill(theme::PANEL_DARK).inner_margin(egui::Margin::symmetric(10, 3))).show(ui, |ui| self.status_bar.show(ui, &mut self.ed, &self.layout, &self.status, &mut self.zoom));
-        // Toolbar buttons hand the keyboard back to the document, so the caret
-        // stays and typing goes on (with the new size, bold and so on). Text
-        // fields such as the size box keep it.
-        if self.doc_focus && !self.picker.is_open() && !self.confirm_close && !self.choose_format && self.page_dlg.is_none() {
-            let focused = ctx.memory(|m| m.focused());
-            let typing_elsewhere = focused.is_some_and(|id| id != doc_id && egui::TextEdit::load_state(&ctx, id).is_some());
-            if typing_elsewhere {
-                self.doc_focus = false;
-            } else if focused != Some(doc_id) && !ctx.input(|i| i.pointer.any_down()) {
-                ctx.memory_mut(|m| m.request_focus(doc_id));
-            }
+        if ctx.input_mut(|i| i.consume_key(cmd, Key::N)) {
+            self.new_doc();
         }
-        self.relayout();
-        egui::CentralPanel::no_frame().show(ui, |ui| {
-            ui.painter().rect_filled(ui.max_rect(), 0.0, theme::DESK);
-            self.pages(ui, &ctx);
-        });
+        if ctx.input_mut(|i| i.consume_key(cmd, Key::W)) {
+            self.close_tab(self.cur);
+        }
+        if ctx.input_mut(|i| i.consume_key(cmd, Key::P)) {
+            self.export_pdf(true);
+        }
+    }
+
+    /// The keyboard back to the document after a toolbar button, unless a
+    /// text field has it.
+    fn focus_back(&mut self, ctx: &egui::Context, doc_id: egui::Id) {
+        let focused = ctx.memory(|m| m.focused());
+        let typing_elsewhere = focused.is_some_and(|id| id != doc_id && egui::TextEdit::load_state(ctx, id).is_some());
+        if typing_elsewhere {
+            self.doc_focus = false;
+        } else if focused != Some(doc_id) && !ctx.input(|i| i.pointer.any_down()) {
+            ctx.memory_mut(|m| m.request_focus(doc_id));
+        }
+    }
+
+    /// The 글꼴 window; a font picked goes on and the keyboard goes back.
+    fn font_window(&mut self, ctx: &egui::Context) {
         let current = self.ed.doc.char_styles[self.ed.style_shown()].font.clone();
         let in_doc = self.doc_fonts();
-        if let Some(f) = self.picker.window(&ctx, &mut self.fonts, &current, &in_doc) {
+        if let Some(f) = self.picker.window(ctx, &mut self.fonts, &current, &in_doc) {
             self.set_font(f);
             ctx.memory_mut(|m| m.request_focus(egui::Id::new("document")));
         }
-        self.relayout();
+    }
 
-        self.format_window(&ctx);
-        self.lossy_window(&ctx);
-        self.header_window(&ctx);
-        self.hanja_window(&ctx);
-        match self.translate.show(&ctx, &mut self.ed) {
+    /// The 번역 window, and what follows from it.
+    fn translate_window(&mut self, ctx: &egui::Context) {
+        match self.translate.show(ctx, &mut self.ed) {
             Some(crate::features::translate::ui::Outcome::Edited) => {
                 self.after_edit();
                 self.want_focus = true;
@@ -441,61 +483,61 @@ impl eframe::App for App {
             Some(crate::features::translate::ui::Outcome::Closed) => self.want_focus = true,
             None => {}
         }
-        self.recover_window(&ctx);
-        self.autosave();
-        self.page_window(&ctx);
-        if self.confirm_close {
-            let what = format!("'{}'을(를) 닫기 전에 저장할까요?", Self::tab_name(&self.ed));
-            let mut answer = None;
-            egui::Modal::new(egui::Id::new("close")).frame(egui::Frame::new().fill(theme::PANEL).stroke(Stroke::new(1.0, theme::BORDER)).corner_radius(12).inner_margin(20)).show(&ctx, |ui| {
-                ui.set_width(340.0);
-                ui.label(egui::RichText::new("저장하지 않은 내용이 있습니다").heading().color(theme::TEXT));
-                ui.add_space(4.0);
-                ui.label(egui::RichText::new(what).color(theme::TEXT_DIM));
-                ui.add_space(10.0);
-                // Fixed-size buttons, right-aligned, so pointing at one doesn't shift the others.
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let size = egui::vec2(88.0, 30.0);
-                    if ui.add(egui::Button::new("취소").min_size(size)).clicked() || ui.input(|i| i.key_pressed(Key::Escape)) {
-                        answer = Some(0);
-                    }
-                    if ui.add(egui::Button::new("저장 안 함").min_size(size)).clicked() {
-                        answer = Some(2);
-                    }
-                    if ui.add(egui::Button::new(egui::RichText::new("저장").color(Color32::WHITE).strong()).fill(theme::ACCENT_DIM).stroke(Stroke::new(1.0, theme::ACCENT)).min_size(size)).clicked() {
-                        answer = Some(1);
-                    }
-                });
+    }
+
+    /// "저장하지 않은 내용이 있습니다": save, don't, or cancel; then what was
+    /// waiting (closing the tab or the program, opening, …) goes on.
+    fn close_window(&mut self, ctx: &egui::Context) {
+        let what = format!("'{}'을(를) 닫기 전에 저장할까요?", Self::tab_name(&self.ed));
+        let mut answer = None;
+        egui::Modal::new(egui::Id::new("close")).frame(egui::Frame::new().fill(theme::PANEL).stroke(Stroke::new(1.0, theme::BORDER)).corner_radius(12).inner_margin(20)).show(ctx, |ui| {
+            ui.set_width(340.0);
+            ui.label(egui::RichText::new("저장하지 않은 내용이 있습니다").heading().color(theme::TEXT));
+            ui.add_space(4.0);
+            ui.label(egui::RichText::new(what).color(theme::TEXT_DIM));
+            ui.add_space(10.0);
+            // Fixed-size buttons, right-aligned, so pointing at one doesn't shift the others.
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let size = egui::vec2(88.0, 30.0);
+                if ui.add(egui::Button::new("취소").min_size(size)).clicked() || ui.input(|i| i.key_pressed(Key::Escape)) {
+                    answer = Some(0);
+                }
+                if ui.add(egui::Button::new("저장 안 함").min_size(size)).clicked() {
+                    answer = Some(2);
+                }
+                if ui.add(egui::Button::new(egui::RichText::new("저장").color(Color32::WHITE).strong()).fill(theme::ACCENT_DIM).stroke(Stroke::new(1.0, theme::ACCENT)).min_size(size)).clicked() {
+                    answer = Some(1);
+                }
             });
-            match answer {
-                Some(1) => {
-                    self.save(false);
-                    self.confirm_close = false;
-                    if self.choose_format || self.confirm_lossy {
-                        // Asked first (the kind, or about lost content), then this goes on.
-                        self.after_save = self.pending.take();
-                    } else if !self.ed.dirty {
-                        if let Some(act) = self.pending.take() {
-                            self.run(act, Some(&ctx));
-                        }
-                    } else {
-                        self.pending = None;
-                    }
-                }
-                Some(2) => {
-                    self.confirm_close = false;
-                    self.ed.dirty = false;
+        });
+        match answer {
+            Some(1) => {
+                self.save(false);
+                self.confirm_close = false;
+                if self.choose_format || self.confirm_lossy {
+                    // Asked first (the kind, or about lost content), then this goes on.
+                    self.after_save = self.pending.take();
+                } else if !self.ed.dirty {
                     if let Some(act) = self.pending.take() {
-                        self.run(act, Some(&ctx));
+                        self.run(act, Some(ctx));
                     }
-                }
-                Some(_) => {
-                    self.confirm_close = false;
+                } else {
                     self.pending = None;
-                    self.want_focus = true;
                 }
-                None => {}
             }
+            Some(2) => {
+                self.confirm_close = false;
+                self.ed.dirty = false;
+                if let Some(act) = self.pending.take() {
+                    self.run(act, Some(ctx));
+                }
+            }
+            Some(_) => {
+                self.confirm_close = false;
+                self.pending = None;
+                self.want_focus = true;
+            }
+            None => {}
         }
     }
 }

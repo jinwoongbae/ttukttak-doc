@@ -453,214 +453,24 @@ impl<'a> Layouter<'a> {
             })
             .collect();
         // Break opportunities before atom i.
-        let mut can_break = vec![false; atoms.len() + 1];
-        let mut byte_to_atom = vec![0usize; text.len() + 1];
-        for (ai, (b, _)) in text.char_indices().enumerate() {
-            byte_to_atom[b] = ai;
-        }
-        byte_to_atom[text.len()] = atoms.len();
-        for (b, _) in unicode_linebreak::linebreaks(&text) {
-            can_break[byte_to_atom[b]] = true;
-        }
-        let chars: Vec<char> = text.chars().collect();
-        if ps.keep_korean_words {
-            for i in 1..chars.len() {
-                if Script::of(chars[i - 1]) == Script::Hangul && Script::of(chars[i]) == Script::Hangul {
-                    can_break[i] = false;
-                }
-            }
-        }
-
-        // Tabs: width up to the next stop, from the line start; set per line below.
-        let mut lines: Vec<(usize, usize)> = Vec::new();
-        let mut start = 0;
-        while start < atoms.len() || lines.is_empty() {
-            let avail = width - ps.left - ps.right - if lines.is_empty() { ps.indent.max(0.0) } else { (-ps.indent).max(0.0) };
-            let mut x = 0.0;
-            let mut last_break: Option<usize> = None;
-            let mut i = start;
-            let mut end = atoms.len();
-            while i < atoms.len() {
-                if let AtomKind::Tab = atoms[i].kind {
-                    let stop = ps.tab.max(4.0);
-                    let nx = ((x / stop).floor() + 1.0) * stop;
-                    atoms[i].w = nx - x;
-                }
-                if let AtomKind::Break = atoms[i].kind {
-                    end = i + 1;
-                    break;
-                }
-                let is_space = matches!(atoms[i].kind, AtomKind::Char { c, .. } if c == ' ');
-                if i > start && can_break[i] {
-                    last_break = Some(i);
-                }
-                if x + atoms[i].w > avail && !is_space && i > start {
-                    end = last_break.filter(|&b| b > start).unwrap_or(i);
-                    break;
-                }
-                x += atoms[i].w;
-                i += 1;
-            }
-            lines.push((start, end));
-            if end >= atoms.len() {
-                break;
-            }
-            start = end;
-        }
-        // A paragraph that ends in a line break has an empty last line.
-        if matches!(atoms.last().map(|a| &a.kind), Some(AtomKind::Break)) {
-            lines.push((atoms.len(), atoms.len()));
-        }
+        let can_break = break_points(&text, atoms.len(), ps.keep_korean_words);
+        let lines = break_lines(&mut atoms, &can_break, &ps, width);
 
         let mut chunks = Vec::new();
         let n_lines = lines.len();
         for (li, &(a, b)) in lines.iter().enumerate() {
             let first = li == 0;
             let last = li + 1 == n_lines;
-            let slice = &atoms[a..b];
-            let (mut asc, mut desc, mut size) = (0f32, 0f32, 0f32);
-            for at in slice {
-                asc = asc.max(at.ascent);
-                desc = desc.max(at.descent);
-                size = size.max(at.size);
-            }
-            if slice.is_empty() || slice.iter().all(|a| matches!(a.kind, AtomKind::Break)) {
-                // Empty line: the metrics of the style at that point.
-                let cs = if a > 0 { atoms[a - 1].cs } else { empty_style };
-                let style = self.doc.char_styles.get(cs).cloned().unwrap_or_default();
-                let fr = self.font_for(&style, Script::Hangul);
-                let f = &self.fonts.fonts[fr.id];
-                asc = asc.max(f.ascent * style.size);
-                desc = desc.max(f.descent * style.size);
-                size = size.max(style.size);
-            }
-            let (h, base) = match ps.line {
-                LineSpacing::Percent(pc) => {
-                    let base = (size * HWP_BASELINE).max(asc.min(size * 1.2));
-                    let h = (size * pc / 100.0).max(base + desc * 0.3);
-                    (h, base)
-                }
-                LineSpacing::Multiple(m) => {
-                    let natural = asc + desc;
-                    (natural * m, asc)
-                }
-                LineSpacing::Exactly(v) => (v, v * 0.8),
-                LineSpacing::AtLeast(v) => {
-                    let natural = asc + desc;
-                    (natural.max(v), asc + (natural.max(v) - natural))
-                }
-            };
+            let (asc, desc, size) = self.line_metrics(&atoms, a, b, empty_style);
+            let (h, base) = line_height(&ps.line, size, asc, desc);
             let lead = ps.left + if first { ps.indent.max(0.0) } else { (-ps.indent).max(0.0) };
             let avail = width - ps.left - ps.right - if first { ps.indent.max(0.0) } else { (-ps.indent).max(0.0) };
-            // Trailing spaces and breaks do not count for alignment.
-            let mut vis_end = b;
-            while vis_end > a && matches!(atoms[vis_end - 1].kind, AtomKind::Char { c, .. } if c == ' ' || c == '\u{3000}') || (vis_end > a && matches!(atoms[vis_end - 1].kind, AtomKind::Break)) {
-                vis_end -= 1;
-            }
-            let used: f32 = atoms[a..vis_end].iter().map(|x| x.w).sum();
-            let slack = (avail - used).max(0.0);
-            let ends_with_break = b > a && matches!(atoms[b - 1].kind, AtomKind::Break);
-            let (mut x0, mut gap_space, mut gap_char) = (0.0, 0.0, 0.0);
-            match ps.align {
-                AlignPos::Left => {}
-                AlignPos::Right => x0 = slack,
-                AlignPos::Center => x0 = slack / 2.0,
-                AlignPos::Justify if !last && !ends_with_break => {
-                    let spaces = atoms[a..vis_end].iter().filter(|x| matches!(x.kind, AtomKind::Char { c, .. } if c == ' ')).count();
-                    if spaces > 0 {
-                        gap_space = slack / spaces as f32;
-                    } else if vis_end - a > 1 {
-                        gap_char = slack / (vis_end - a - 1) as f32;
-                    }
-                }
-                AlignPos::Distribute if vis_end - a > 1 => gap_char = slack / (vis_end - a - 1) as f32,
-                _ => {}
-            }
+            let (vis_end, x0, gap_space, gap_char) = alignment(&atoms, a, b, &ps.align, avail, last);
             let mut chunk = Chunk { h, before: if first { ps.before } else { 0.0 }, page_break_before: first && ps.page_break_before, ..Default::default() };
             if last {
                 chunk.h += ps.after;
             }
-            let mut xs = Vec::with_capacity(b - a + 1);
-            let mut x = lead + x0;
-            let mut pending: Option<(usize, CharStyle, FontRef, f32, Vec<(u16, f32, f32)>)> = None;
-            let flush = |pending: &mut Option<(usize, CharStyle, FontRef, f32, Vec<(u16, f32, f32)>)>, items: &mut Vec<Item>| {
-                if let Some((_, st, fr, gx, gl)) = pending.take() {
-                    if !gl.is_empty() {
-                        items.push(Item::Glyphs {
-                            font: fr.id,
-                            size: st.size * if st.vert != 0 { 0.6 } else { 1.0 },
-                            color: st.color,
-                            x: gx,
-                            y: base,
-                            glyphs: gl,
-                            fake_bold: fr.fake_bold,
-                            fake_italic: fr.fake_italic,
-                            scale_x: st.ratio / 100.0,
-                        });
-                    }
-                }
-            };
-            for (k, at) in atoms[a..b].iter().enumerate() {
-                xs.push(x);
-                let style = self.doc.char_styles.get(at.cs).cloned().unwrap_or_default();
-                // Spaces at the end of a line do not count for alignment
-                // (HWP and Word both), but the caret still moves over them,
-                // up to the right edge, so a space just typed shows.
-                let trailing_space = a + k >= vis_end && matches!(at.kind, AtomKind::Char { c, .. } if c == ' ' || c == '\u{3000}');
-                let mut w = if a + k < vis_end {
-                    at.w
-                } else if trailing_space {
-                    at.w.min((lead + avail - x).max(0.0))
-                } else {
-                    0.0
-                };
-                if a + k < vis_end {
-                    if matches!(at.kind, AtomKind::Char { c, .. } if c == ' ') {
-                        w += gap_space;
-                    }
-                    if a + k + 1 < vis_end {
-                        w += gap_char;
-                    }
-                }
-                if let Some(hl) = style.highlight.filter(|_| a + k < vis_end) {
-                    chunk.items.push(Item::Rect { x, y: base - style.size * 0.9, w, h: style.size * 1.15, color: hl });
-                }
-                match &at.kind {
-                    AtomKind::Char { font, glyphs, .. } => {
-                        let same = matches!(&pending, Some((cs, _, fr, _, _)) if *cs == at.cs && fr == font);
-                        if !same {
-                            flush(&mut pending, &mut chunk.items);
-                            pending = Some((at.cs, style.clone(), *font, x, Vec::new()));
-                        }
-                        if let Some((_, _, _, gx, gl)) = &mut pending {
-                            for &(g, dx, dy) in glyphs {
-                                gl.push((g, x - *gx + dx, dy));
-                            }
-                        }
-                    }
-                    AtomKind::Picture(pic) => {
-                        flush(&mut pending, &mut chunk.items);
-                        chunk.items.push(Item::Image { image: pic.image, x, y: base - pic.height, w: pic.width, h: pic.height });
-                    }
-                    AtomKind::Object(label, ow, oh) => {
-                        flush(&mut pending, &mut chunk.items);
-                        chunk.items.push(Item::Placeholder { x, y: base - oh, w: *ow, h: *oh, label: label.clone() });
-                    }
-                    _ => flush(&mut pending, &mut chunk.items),
-                }
-                let deco_w = if a + k < vis_end { w } else { 0.0 };
-                if style.underline && deco_w > 0.0 {
-                    let t = (style.size / 18.0).max(0.5);
-                    chunk.items.push(Item::Line { x1: x, y1: base + style.size * 0.12, x2: x + deco_w, y2: base + style.size * 0.12, width: t, color: style.color, kind: LineKind::Solid });
-                }
-                if style.strike && deco_w > 0.0 {
-                    let t = (style.size / 18.0).max(0.5);
-                    chunk.items.push(Item::Line { x1: x, y1: base - style.size * 0.3, x2: x + deco_w, y2: base - style.size * 0.3, width: t, color: style.color, kind: LineKind::Solid });
-                }
-                x += w;
-            }
-            flush(&mut pending, &mut chunk.items);
-            xs.push(x);
+            let xs = self.line_items(&atoms, a, b, vis_end, lead, avail, x0, (gap_space, gap_char), base, &mut chunk.items);
             // Caret offsets: atoms map 1:1 to caret positions.
             chunk.lines.push(LineBox {
                 page: 0,
@@ -677,6 +487,117 @@ impl<'a> Layouter<'a> {
             chunks.push(chunk);
         }
         chunks
+    }
+
+    /// A line's tallest ascent, descent and letter size; an empty line takes
+    /// the style at that point.
+    fn line_metrics(&mut self, atoms: &[Atom], a: usize, b: usize, empty_style: usize) -> (f32, f32, f32) {
+        let slice = &atoms[a..b];
+        let (mut asc, mut desc, mut size) = (0f32, 0f32, 0f32);
+        for at in slice {
+            asc = asc.max(at.ascent);
+            desc = desc.max(at.descent);
+            size = size.max(at.size);
+        }
+        if slice.is_empty() || slice.iter().all(|a| matches!(a.kind, AtomKind::Break)) {
+            // Empty line: the metrics of the style at that point.
+            let cs = if a > 0 { atoms[a - 1].cs } else { empty_style };
+            let style = self.doc.char_styles.get(cs).cloned().unwrap_or_default();
+            let fr = self.font_for(&style, Script::Hangul);
+            let f = &self.fonts.fonts[fr.id];
+            asc = asc.max(f.ascent * style.size);
+            desc = desc.max(f.descent * style.size);
+            size = size.max(style.size);
+        }
+        (asc, desc, size)
+    }
+
+    /// The things drawn on one line (glyph runs, highlights, pictures,
+    /// underlines); returns the caret positions.
+    #[allow(clippy::too_many_arguments)]
+    fn line_items(&self, atoms: &[Atom], a: usize, b: usize, vis_end: usize, lead: f32, avail: f32, x0: f32, (gap_space, gap_char): (f32, f32), base: f32, out: &mut Vec<Item>) -> Vec<f32> {
+        let mut xs = Vec::with_capacity(b - a + 1);
+        let mut x = lead + x0;
+        let mut pending: Option<(usize, CharStyle, FontRef, f32, Vec<(u16, f32, f32)>)> = None;
+        let flush = |pending: &mut Option<(usize, CharStyle, FontRef, f32, Vec<(u16, f32, f32)>)>, items: &mut Vec<Item>| {
+            if let Some((_, st, fr, gx, gl)) = pending.take() {
+                if !gl.is_empty() {
+                    items.push(Item::Glyphs {
+                        font: fr.id,
+                        size: st.size * if st.vert != 0 { 0.6 } else { 1.0 },
+                        color: st.color,
+                        x: gx,
+                        y: base,
+                        glyphs: gl,
+                        fake_bold: fr.fake_bold,
+                        fake_italic: fr.fake_italic,
+                        scale_x: st.ratio / 100.0,
+                    });
+                }
+            }
+        };
+        for (k, at) in atoms[a..b].iter().enumerate() {
+            xs.push(x);
+            let style = self.doc.char_styles.get(at.cs).cloned().unwrap_or_default();
+            // Spaces at the end of a line do not count for alignment
+            // (HWP and Word both), but the caret still moves over them,
+            // up to the right edge, so a space just typed shows.
+            let trailing_space = a + k >= vis_end && matches!(at.kind, AtomKind::Char { c, .. } if c == ' ' || c == '\u{3000}');
+            let mut w = if a + k < vis_end {
+                at.w
+            } else if trailing_space {
+                at.w.min((lead + avail - x).max(0.0))
+            } else {
+                0.0
+            };
+            if a + k < vis_end {
+                if matches!(at.kind, AtomKind::Char { c, .. } if c == ' ') {
+                    w += gap_space;
+                }
+                if a + k + 1 < vis_end {
+                    w += gap_char;
+                }
+            }
+            if let Some(hl) = style.highlight.filter(|_| a + k < vis_end) {
+                out.push(Item::Rect { x, y: base - style.size * 0.9, w, h: style.size * 1.15, color: hl });
+            }
+            match &at.kind {
+                AtomKind::Char { font, glyphs, .. } => {
+                    let same = matches!(&pending, Some((cs, _, fr, _, _)) if *cs == at.cs && fr == font);
+                    if !same {
+                        flush(&mut pending, out);
+                        pending = Some((at.cs, style.clone(), *font, x, Vec::new()));
+                    }
+                    if let Some((_, _, _, gx, gl)) = &mut pending {
+                        for &(g, dx, dy) in glyphs {
+                            gl.push((g, x - *gx + dx, dy));
+                        }
+                    }
+                }
+                AtomKind::Picture(pic) => {
+                    flush(&mut pending, out);
+                    out.push(Item::Image { image: pic.image, x, y: base - pic.height, w: pic.width, h: pic.height });
+                }
+                AtomKind::Object(label, ow, oh) => {
+                    flush(&mut pending, out);
+                    out.push(Item::Placeholder { x, y: base - oh, w: *ow, h: *oh, label: label.clone() });
+                }
+                _ => flush(&mut pending, out),
+            }
+            let deco_w = if a + k < vis_end { w } else { 0.0 };
+            if style.underline && deco_w > 0.0 {
+                let t = (style.size / 18.0).max(0.5);
+                out.push(Item::Line { x1: x, y1: base + style.size * 0.12, x2: x + deco_w, y2: base + style.size * 0.12, width: t, color: style.color, kind: LineKind::Solid });
+            }
+            if style.strike && deco_w > 0.0 {
+                let t = (style.size / 18.0).max(0.5);
+                out.push(Item::Line { x1: x, y1: base - style.size * 0.3, x2: x + deco_w, y2: base - style.size * 0.3, width: t, color: style.color, kind: LineKind::Solid });
+            }
+            x += w;
+        }
+        flush(&mut pending, out);
+        xs.push(x);
+        xs
     }
 
     fn table(&mut self, t: &Table, path: &mut Vec<usize>, width: f32) -> Vec<Chunk> {
@@ -784,6 +705,122 @@ impl<'a> Layouter<'a> {
         }
         out
     }
+}
+
+/// Where a line may break: before atom i. Korean words kept whole when asked.
+fn break_points(text: &str, n_atoms: usize, keep_korean_words: bool) -> Vec<bool> {
+    let mut can_break = vec![false; n_atoms + 1];
+    let mut byte_to_atom = vec![0usize; text.len() + 1];
+    for (ai, (b, _)) in text.char_indices().enumerate() {
+        byte_to_atom[b] = ai;
+    }
+    byte_to_atom[text.len()] = n_atoms;
+    for (b, _) in unicode_linebreak::linebreaks(&text) {
+        can_break[byte_to_atom[b]] = true;
+    }
+    let chars: Vec<char> = text.chars().collect();
+    if keep_korean_words {
+        for i in 1..chars.len() {
+            if Script::of(chars[i - 1]) == Script::Hangul && Script::of(chars[i]) == Script::Hangul {
+                can_break[i] = false;
+            }
+        }
+    }
+    can_break
+}
+
+/// The paragraph's lines, as atom ranges; tabs get their width here, from
+/// the line start.
+fn break_lines(atoms: &mut [Atom], can_break: &[bool], ps: &ParaStyle, width: f32) -> Vec<(usize, usize)> {
+    let mut lines: Vec<(usize, usize)> = Vec::new();
+    let mut start = 0;
+    while start < atoms.len() || lines.is_empty() {
+        let avail = width - ps.left - ps.right - if lines.is_empty() { ps.indent.max(0.0) } else { (-ps.indent).max(0.0) };
+        let mut x = 0.0;
+        let mut last_break: Option<usize> = None;
+        let mut i = start;
+        let mut end = atoms.len();
+        while i < atoms.len() {
+            if let AtomKind::Tab = atoms[i].kind {
+                let stop = ps.tab.max(4.0);
+                let nx = ((x / stop).floor() + 1.0) * stop;
+                atoms[i].w = nx - x;
+            }
+            if let AtomKind::Break = atoms[i].kind {
+                end = i + 1;
+                break;
+            }
+            let is_space = matches!(atoms[i].kind, AtomKind::Char { c, .. } if c == ' ');
+            if i > start && can_break[i] {
+                last_break = Some(i);
+            }
+            if x + atoms[i].w > avail && !is_space && i > start {
+                end = last_break.filter(|&b| b > start).unwrap_or(i);
+                break;
+            }
+            x += atoms[i].w;
+            i += 1;
+        }
+        lines.push((start, end));
+        if end >= atoms.len() {
+            break;
+        }
+        start = end;
+    }
+    // A paragraph that ends in a line break has an empty last line.
+    if matches!(atoms.last().map(|a| &a.kind), Some(AtomKind::Break)) {
+        lines.push((atoms.len(), atoms.len()));
+    }
+    lines
+}
+
+/// A line's height and baseline, by the paragraph's line spacing.
+fn line_height(line: &LineSpacing, size: f32, asc: f32, desc: f32) -> (f32, f32) {
+    match *line {
+        LineSpacing::Percent(pc) => {
+            let base = (size * HWP_BASELINE).max(asc.min(size * 1.2));
+            let h = (size * pc / 100.0).max(base + desc * 0.3);
+            (h, base)
+        }
+        LineSpacing::Multiple(m) => {
+            let natural = asc + desc;
+            (natural * m, asc)
+        }
+        LineSpacing::Exactly(v) => (v, v * 0.8),
+        LineSpacing::AtLeast(v) => {
+            let natural = asc + desc;
+            (natural.max(v), asc + (natural.max(v) - natural))
+        }
+    }
+}
+
+/// Where alignment ends (trailing spaces and breaks do not count), the
+/// start offset, and the extra space per space or per letter.
+fn alignment(atoms: &[Atom], a: usize, b: usize, align: &AlignPos, avail: f32, last: bool) -> (usize, f32, f32, f32) {
+    let mut vis_end = b;
+    while vis_end > a && matches!(atoms[vis_end - 1].kind, AtomKind::Char { c, .. } if c == ' ' || c == '\u{3000}') || (vis_end > a && matches!(atoms[vis_end - 1].kind, AtomKind::Break)) {
+        vis_end -= 1;
+    }
+    let used: f32 = atoms[a..vis_end].iter().map(|x| x.w).sum();
+    let slack = (avail - used).max(0.0);
+    let ends_with_break = b > a && matches!(atoms[b - 1].kind, AtomKind::Break);
+    let (mut x0, mut gap_space, mut gap_char) = (0.0, 0.0, 0.0);
+    match align {
+        AlignPos::Left => {}
+        AlignPos::Right => x0 = slack,
+        AlignPos::Center => x0 = slack / 2.0,
+        AlignPos::Justify if !last && !ends_with_break => {
+            let spaces = atoms[a..vis_end].iter().filter(|x| matches!(x.kind, AtomKind::Char { c, .. } if c == ' ')).count();
+            if spaces > 0 {
+                gap_space = slack / spaces as f32;
+            } else if vis_end - a > 1 {
+                gap_char = slack / (vis_end - a - 1) as f32;
+            }
+        }
+        AlignPos::Distribute if vis_end - a > 1 => gap_char = slack / (vis_end - a - 1) as f32,
+        _ => {}
+    }
+    (vis_end, x0, gap_space, gap_char)
 }
 
 use Align as AlignPos;

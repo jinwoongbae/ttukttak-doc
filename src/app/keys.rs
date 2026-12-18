@@ -60,19 +60,26 @@ impl App {
                     }
                     self.after_edit();
                 }
-                Event::Key { key, pressed: true, modifiers, .. } => self.key(ctx, key, modifiers),
+                Event::Key { key, pressed: true, modifiers, .. } => self.key(key, modifiers),
                 _ => {}
             }
         }
     }
 
-    pub(super) fn key(&mut self, ctx: &egui::Context, key: Key, m: egui::Modifiers) {
+    pub(super) fn key(&mut self, key: Key, m: egui::Modifiers) {
         if !self.preedit.is_empty() {
             return;
         }
-        let cmd = m.command;
-        let sh = m.shift;
-        let mut moved = true;
+        let moved = self.caret_key(key, m).or_else(|| self.edit_key(key, m)).or_else(|| self.format_key(key, m)).or_else(|| self.command_key(key, m)).unwrap_or(false);
+        if moved {
+            self.scroll_to_caret = true;
+            self.blink = Instant::now();
+        }
+    }
+
+    /// Arrows, pages, Home and End (Shift selects).
+    fn caret_key(&mut self, key: Key, m: egui::Modifiers) -> Option<bool> {
+        let (cmd, sh) = (m.command, m.shift);
         match key {
             Key::ArrowLeft if cmd => {
                 self.ed.word_left(sh);
@@ -113,6 +120,16 @@ impl App {
             }
             Key::Home => self.line_edge(false, sh),
             Key::End => self.line_edge(true, sh),
+            _ => return None,
+        }
+        Some(true)
+    }
+
+    /// Enter, deleting, Tab, select all, undo and redo.
+    fn edit_key(&mut self, key: Key, m: egui::Modifiers) -> Option<bool> {
+        let (cmd, sh) = (m.command, m.shift);
+        let mut moved = true;
+        match key {
             Key::Enter if m.command => self.page_break(),
             Key::Enter => {
                 if sh {
@@ -138,18 +155,7 @@ impl App {
                 self.ed.delete();
                 self.after_edit();
             }
-            Key::Tab if m.ctrl => {
-                // Ctrl+Tab / Ctrl+Shift+Tab: next / previous tab.
-                let n = self.tabs.len();
-                let i = if sh { (self.cur + n - 1) % n } else { (self.cur + 1) % n };
-                self.switch_to(i);
-                moved = false;
-            }
-            Key::W if cmd => {
-                self.close_tab(self.cur);
-                moved = false;
-            }
-            Key::Tab => {
+            Key::Tab if !m.ctrl => {
                 // In a table: to the next (Shift: previous) cell, as in 한글 and Word.
                 if !self.ed.next_cell(sh) {
                     self.ed.insert("\t");
@@ -170,6 +176,15 @@ impl App {
             Key::Y if cmd => {
                 self.ed.redo();
             }
+            _ => return None,
+        }
+        Some(moved)
+    }
+
+    /// Alignment, letter size, bold and the like, 모양 복사 off.
+    fn format_key(&mut self, key: Key, m: egui::Modifiers) -> Option<bool> {
+        let (cmd, sh) = (m.command, m.shift);
+        match key {
             // Alignment: Word's Ctrl+L/E/R/J and 한글's Ctrl+Shift+L/C/R/M.
             Key::L if cmd => self.ed.restyle_paras(&|p| p.align = Align::Left),
             Key::E if cmd && !sh => self.ed.restyle_paras(&|p| p.align = Align::Center),
@@ -189,12 +204,33 @@ impl App {
                 self.painter.cancel();
                 self.status.clear();
             }
-            Key::F9 => self.open_hanja(),
-            Key::F8 => self.fix_input_mode(),
-            Key::T if cmd && sh => self.translate.open(&mut self.ed),
             Key::B if cmd => self.toggle(|s| &mut s.bold),
             Key::I if cmd => self.toggle(|s| &mut s.italic),
             Key::U if cmd => self.toggle(|s| &mut s.underline),
+            _ => return None,
+        }
+        Some(true)
+    }
+
+    /// Tabs, files, windows and zoom.
+    fn command_key(&mut self, key: Key, m: egui::Modifiers) -> Option<bool> {
+        let (cmd, sh) = (m.command, m.shift);
+        let mut moved = true;
+        match key {
+            Key::Tab if m.ctrl => {
+                // Ctrl+Tab / Ctrl+Shift+Tab: next / previous tab.
+                let n = self.tabs.len();
+                let i = if sh { (self.cur + n - 1) % n } else { (self.cur + 1) % n };
+                self.switch_to(i);
+                moved = false;
+            }
+            Key::W if cmd => {
+                self.close_tab(self.cur);
+                moved = false;
+            }
+            Key::F9 => self.open_hanja(),
+            Key::F8 => self.fix_input_mode(),
+            Key::T if cmd && sh => self.translate.open(&mut self.ed),
             Key::S if cmd => self.save(sh),
             Key::P if cmd => self.export_pdf(true),
             Key::F | Key::H if cmd => {
@@ -209,13 +245,9 @@ impl App {
             Key::Plus | Key::Equals if cmd => self.zoom = (self.zoom * 1.1).min(5.0),
             Key::Minus if cmd => self.zoom = (self.zoom / 1.1).max(0.25),
             Key::Num0 if cmd => self.zoom = 1.0,
-            _ => moved = false,
+            _ => return None,
         }
-        if moved {
-            self.scroll_to_caret = true;
-            self.blink = Instant::now();
-        }
-        let _ = ctx;
+        Some(moved)
     }
 
     pub(super) fn insert_run(&mut self, kind: RunKind) {

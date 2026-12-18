@@ -130,10 +130,42 @@ impl App {
         let total_h: f32 = self.layout.pages.iter().map(|p| p.height * s + GAP).sum::<f32>() + GAP;
         let max_w = self.layout.pages.iter().map(|p| p.width * s).fold(0.0, f32::max) + 2.0 * GAP;
         let id = egui::Id::new("document");
-        let caret_rect = self.caret_screen();
         self.view_h = ui.available_height();
-        // Ctrl+wheel (and pinch) zoom the pages, keeping the point under the
-        // pointer where it is.
+        let scroll = self.scroll_area(ui, ctx);
+        let s = self.scale();
+        scroll.show(ui, |ui| {
+            let avail = ui.available_width().max(max_w);
+            let (area, _resp) = ui.allocate_exact_size(Vec2::new(avail, total_h), Sense::click_and_drag());
+            let resp = ui.interact(area, id, Sense::click_and_drag());
+            if resp.clicked() || resp.drag_started() {
+                resp.request_focus();
+            }
+            if resp.has_focus() {
+                ui.memory_mut(|m| m.set_focus_lock_filter(id, egui::EventFilter { tab: true, horizontal_arrows: true, vertical_arrows: true, escape: false }));
+            }
+            let painter = ui.painter_at(ui.clip_rect());
+            self.paint_pages(ui, ctx, &painter, area, avail, s);
+            self.paint_selection(&painter, s);
+            let focused = resp.has_focus();
+            self.caret(ui, ctx, &painter, area, focused);
+            // A selected picture: a frame, and a handle at its corner to resize it.
+            self.pic_handle.show(ui, &painter, id.with("pic-handle"), &mut self.ed, &self.layout, &self.page_rects, s);
+            self.mouse(ui, &resp, s);
+            if focused && !self.dialog_open() {
+                self.handle_keys(ctx);
+            }
+        });
+    }
+
+    /// A window over the document has the keyboard (typing must not go
+    /// into the document). Each new window goes here.
+    pub(super) fn dialog_open(&self) -> bool {
+        self.confirm_close || self.confirm_lossy || self.choose_format || self.page_dlg.is_some() || self.hf_dlg.is_some() || !self.recovery.leftovers.is_empty() || self.hanja.is_open() || self.translate.is_open() || self.picker.is_open()
+    }
+
+    /// The pages' scroll area; Ctrl+wheel (and pinch) zoom the pages, keeping
+    /// the point under the pointer where it is.
+    fn scroll_area(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) -> egui::ScrollArea {
         let zd = ctx.input(|i| i.zoom_delta());
         let mut zoom_at: Option<(Pos2, f32)> = None;
         if zd != 1.0 && ui.rect_contains_pointer(ui.max_rect()) {
@@ -143,7 +175,6 @@ impl App {
                 zoom_at = Some((p, self.zoom / old));
             }
         }
-        let s = self.scale();
         let mut scroll = egui::ScrollArea::both().id_salt(("pages", self.uid)).auto_shrink([false, false]);
         if let Some((p, k)) = zoom_at
             && let Some(st) = egui::scroll_area::State::load(ctx, ui.make_persistent_id(egui::Id::new(("pages", self.uid))))
@@ -157,162 +188,158 @@ impl App {
             // Done below with scroll_to_rect, once page rects are known.
             scroll = scroll.animated(false);
         }
-        scroll.show(ui, |ui| {
-            let avail = ui.available_width().max(max_w);
-            let (area, _resp) = ui.allocate_exact_size(Vec2::new(avail, total_h), Sense::click_and_drag());
-            let resp = ui.interact(area, id, Sense::click_and_drag());
-            if resp.clicked() || resp.drag_started() {
-                resp.request_focus();
+        scroll
+    }
+
+    /// The pages, each with its shadow; a page's picture is drawn again only
+    /// when the text or the zoom changed, and pages far out of view let theirs go.
+    fn paint_pages(&mut self, ui: &egui::Ui, ctx: &egui::Context, painter: &egui::Painter, area: Rect, avail: f32, s: f32) {
+        let mut y = area.top() + GAP;
+        self.page_rects.clear();
+        let ppp = ctx.pixels_per_point();
+        let clip = ui.clip_rect();
+        for (i, page) in self.layout.pages.iter().enumerate() {
+            let w = page.width * s;
+            let h = page.height * s;
+            let x = area.left() + (avail - w) / 2.0;
+            let r = Rect::from_min_size(Pos2::new(x, y), Vec2::new(w, h));
+            self.page_rects.push(r);
+            y += h + GAP;
+            if !r.intersects(clip) {
+                // Pages well out of view give their memory back.
+                if !r.intersects(clip.expand(clip.height() * 2.0)) {
+                    self.textures[i] = None;
+                }
+                continue;
             }
-            if resp.has_focus() {
-                ui.memory_mut(|m| m.set_focus_lock_filter(id, egui::EventFilter { tab: true, horizontal_arrows: true, vertical_arrows: true, escape: false }));
+            for (k, a) in [(6.0, 14u8), (4.0, 22), (2.0, 34)] {
+                painter.rect_filled(r.expand(k).translate(Vec2::new(0.0, k * 0.6)), k, Color32::from_black_alpha(a));
             }
-            let painter = ui.painter_at(ui.clip_rect());
-            let mut y = area.top() + GAP;
-            self.page_rects.clear();
-            let ppp = ctx.pixels_per_point();
-            let clip = ui.clip_rect();
-            for (i, page) in self.layout.pages.iter().enumerate() {
-                let w = page.width * s;
-                let h = page.height * s;
-                let x = area.left() + (avail - w) / 2.0;
-                let r = Rect::from_min_size(Pos2::new(x, y), Vec2::new(w, h));
-                self.page_rects.push(r);
-                y += h + GAP;
-                if !r.intersects(clip) {
-                    // Pages well out of view give their memory back.
-                    if !r.intersects(clip.expand(clip.height() * 2.0)) {
-                        self.textures[i] = None;
-                    }
-                    continue;
-                }
-                for (k, a) in [(6.0, 14u8), (4.0, 22), (2.0, 34)] {
-                    painter.rect_filled(r.expand(k).translate(Vec2::new(0.0, k * 0.6)), k, Color32::from_black_alpha(a));
-                }
-                // Within the graphics card's largest texture.
-                let max_side = ctx.input(|i| i.max_texture_side) as f32;
-                let want = (s * ppp).min(max_side / page.width.max(page.height).max(1.0));
-                let stale = match &self.textures[i] {
-                    Some(t) => t.version != self.laid.0 || (t.scale - want).abs() > 0.01 || t.version == 0,
-                    None => true,
-                };
-                if stale {
-                    let pm = self.renderer.page(if self.preedit.is_empty() { &self.ed.doc } else { &self.ed.doc }, &self.fonts, page, want);
-                    let img = egui::ColorImage::from_rgba_premultiplied([pm.width() as usize, pm.height() as usize], pm.data());
-                    let tex = ctx.load_texture(format!("page{i}"), img, egui::TextureOptions::LINEAR);
-                    self.textures[i] = Some(PageTex { tex, scale: want, version: self.laid.0 });
-                }
-                if let Some(t) = &self.textures[i] {
-                    painter.image(t.tex.id(), r, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
-                }
+            // Within the graphics card's largest texture.
+            let max_side = ctx.input(|i| i.max_texture_side) as f32;
+            let want = (s * ppp).min(max_side / page.width.max(page.height).max(1.0));
+            let stale = match &self.textures[i] {
+                Some(t) => t.version != self.laid.0 || (t.scale - want).abs() > 0.01 || t.version == 0,
+                None => true,
+            };
+            if stale {
+                let pm = self.renderer.page(&self.ed.doc, &self.fonts, page, want);
+                let img = egui::ColorImage::from_rgba_premultiplied([pm.width() as usize, pm.height() as usize], pm.data());
+                let tex = ctx.load_texture(format!("page{i}"), img, egui::TextureOptions::LINEAR);
+                self.textures[i] = Some(PageTex { tex, scale: want, version: self.laid.0 });
             }
-            // Selection highlight.
-            if let Some((a, b)) = self.ed.selection() {
-                let paths = self.ed.paths().to_vec();
-                let index: std::collections::HashMap<&ParaPath, usize> = paths.iter().enumerate().map(|(i, p)| (p, i)).collect();
-                let ia = index.get(&a.path).copied().unwrap_or(0);
-                let ib = index.get(&b.path).copied().unwrap_or(0);
-                for l in &self.layout.lines {
-                    let Some(&pi) = index.get(&l.path) else { continue };
-                    if pi < ia || pi > ib {
-                        continue;
-                    }
-                    let from = if pi == ia { a.off.max(l.start) } else { l.start };
-                    let to = if pi == ib { b.off.min(l.end) } else { l.end };
-                    if from > to || (from == to && pi == ib) {
-                        continue;
-                    }
-                    let Some(pr) = self.page_rects.get(l.page) else { continue };
-                    let x1 = l.xs[from - l.start];
-                    let x2 = l.xs[(to - l.start).min(l.xs.len() - 1)] + if to == l.end && pi != ib { 4.0 } else { 0.0 };
-                    let rr = Rect::from_min_max(pr.min + Vec2::new(x1 * s, l.y * s), pr.min + Vec2::new(x2 * s, (l.y + l.h) * s));
-                    painter.rect_filled(rr, 0.0, Color32::from_rgba_unmultiplied(60, 120, 230, 70));
-                }
+            if let Some(t) = &self.textures[i] {
+                painter.image(t.tex.id(), r, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
             }
-            // Caret.
-            let focused = resp.has_focus();
-            if let Some(cr) = self.caret_screen() {
-                let on = (self.blink.elapsed().as_millis() / 530) % 2 == 0;
-                if (focused && (on || !self.preedit.is_empty())) || self.capture.is_some() {
-                    painter.line_segment([cr.center_top(), cr.center_bottom()], Stroke::new(1.5, Color32::BLACK));
-                }
-                if focused {
-                    let to_global = ui.ctx().layer_transform_to_global(ui.layer_id()).unwrap_or_default();
-                    ui.output_mut(|o| {
-                        o.ime = Some(egui::output::IMEOutput { purpose: egui::IMEPurpose::Normal, rect: to_global * area, cursor_rect: to_global * cr, should_interrupt_composition: std::mem::take(&mut self.interrupt_ime) });
-                    });
-                }
-                if self.scroll_to_caret {
-                    ui.scroll_to_rect(cr.expand(30.0), None);
-                    self.scroll_to_caret = false;
-                }
+        }
+    }
+
+    /// The selection's highlight, line by line.
+    fn paint_selection(&mut self, painter: &egui::Painter, s: f32) {
+        let Some((a, b)) = self.ed.selection() else { return };
+        let paths = self.ed.paths().to_vec();
+        let index: std::collections::HashMap<&ParaPath, usize> = paths.iter().enumerate().map(|(i, p)| (p, i)).collect();
+        let ia = index.get(&a.path).copied().unwrap_or(0);
+        let ib = index.get(&b.path).copied().unwrap_or(0);
+        for l in &self.layout.lines {
+            let Some(&pi) = index.get(&l.path) else { continue };
+            if pi < ia || pi > ib {
+                continue;
+            }
+            let from = if pi == ia { a.off.max(l.start) } else { l.start };
+            let to = if pi == ib { b.off.min(l.end) } else { l.end };
+            if from > to || (from == to && pi == ib) {
+                continue;
+            }
+            let Some(pr) = self.page_rects.get(l.page) else { continue };
+            let x1 = l.xs[from - l.start];
+            let x2 = l.xs[(to - l.start).min(l.xs.len() - 1)] + if to == l.end && pi != ib { 4.0 } else { 0.0 };
+            let rr = Rect::from_min_max(pr.min + Vec2::new(x1 * s, l.y * s), pr.min + Vec2::new(x2 * s, (l.y + l.h) * s));
+            painter.rect_filled(rr, 0.0, Color32::from_rgba_unmultiplied(60, 120, 230, 70));
+        }
+    }
+
+    /// The blinking caret, where the input method puts its window, and
+    /// scrolling it into view when asked.
+    fn caret(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, painter: &egui::Painter, area: Rect, focused: bool) {
+        if let Some(cr) = self.caret_screen() {
+            let on = (self.blink.elapsed().as_millis() / 530) % 2 == 0;
+            if (focused && (on || !self.preedit.is_empty())) || self.capture.is_some() {
+                painter.line_segment([cr.center_top(), cr.center_bottom()], Stroke::new(1.5, Color32::BLACK));
             }
             if focused {
-                ctx.request_repaint_after(std::time::Duration::from_millis(530));
+                let to_global = ui.ctx().layer_transform_to_global(ui.layer_id()).unwrap_or_default();
+                ui.output_mut(|o| {
+                    o.ime = Some(egui::output::IMEOutput { purpose: egui::IMEPurpose::Normal, rect: to_global * area, cursor_rect: to_global * cr, should_interrupt_composition: std::mem::take(&mut self.interrupt_ime) });
+                });
             }
-            // A selected picture: a frame, and a handle at its corner to resize it.
-            self.pic_handle.show(ui, &painter, id.with("pic-handle"), &mut self.ed, &self.layout, &self.page_rects, s);
-            // Mouse.
-            if let Some(pos) = resp.interact_pointer_pos()
-                && !self.pic_handle.dragging()
-            {
-                let shift = ui.input(|i| i.modifiers.shift);
-                if resp.drag_started() || resp.clicked() || (resp.dragged() && self.dragging) {
-                    if let Some((pi, pr)) = self.page_rects.iter().enumerate().min_by(|a, b| dist(a.1, pos).total_cmp(&dist(b.1, pos))) {
-                        // A drag starts where the button went down, not where it was first noticed.
-                        if resp.drag_started() && !shift
-                            && let Some(o) = ui.input(|i| i.pointer.press_origin())
-                            && let Some((opi, opr)) = self.page_rects.iter().enumerate().min_by(|a, b| dist(a.1, o).total_cmp(&dist(b.1, o)))
-                            && let Some((path, off)) = self.layout.hit(opi, (o.x - opr.left()) / s, (o.y - opr.top()) / s)
-                        {
-                            self.ed.set_caret(Pos { path, off }, false);
-                        }
-                        let (x, yy) = ((pos.x - pr.left()) / s, (pos.y - pr.top()) / s);
-                        if let Some(li) = self.layout.hit_line(pi, x, yy) {
-                            let extend = resp.dragged() || shift;
-                            let off = self.layout.lines[li].offset_at(x);
-                            self.place(li, off, extend);
-                            self.goal_x = None;
-                            self.blink = Instant::now();
-                            // A click on a picture selects it.
-                            if resp.clicked() && !shift {
-                                let path = self.layout.lines[li].path.clone();
-                                for o in [off, off.saturating_sub(1)] {
-                                    if let Some((pg, b)) = picture_size::picture_box(&self.ed, &self.layout, &path, o)
-                                        && pg == pi
-                                        && b.contains(Pos2::new(x, yy))
-                                    {
-                                        self.ed.set_caret(Pos { path: path.clone(), off: o }, false);
-                                        self.ed.set_caret(Pos { path: path.clone(), off: o + 1 }, true);
-                                        break;
-                                    }
+            if self.scroll_to_caret {
+                ui.scroll_to_rect(cr.expand(30.0), None);
+                self.scroll_to_caret = false;
+            }
+        }
+        if focused {
+            ctx.request_repaint_after(std::time::Duration::from_millis(530));
+        }
+    }
+
+    /// Clicks and drags: the caret, selecting, pictures, words and paragraphs.
+    fn mouse(&mut self, ui: &mut egui::Ui, resp: &egui::Response, s: f32) {
+        if let Some(pos) = resp.interact_pointer_pos()
+            && !self.pic_handle.dragging()
+        {
+            let shift = ui.input(|i| i.modifiers.shift);
+            if resp.drag_started() || resp.clicked() || (resp.dragged() && self.dragging) {
+                if let Some((pi, pr)) = self.page_rects.iter().enumerate().min_by(|a, b| dist(a.1, pos).total_cmp(&dist(b.1, pos))) {
+                    // A drag starts where the button went down, not where it was first noticed.
+                    if resp.drag_started() && !shift
+                        && let Some(o) = ui.input(|i| i.pointer.press_origin())
+                        && let Some((opi, opr)) = self.page_rects.iter().enumerate().min_by(|a, b| dist(a.1, o).total_cmp(&dist(b.1, o)))
+                        && let Some((path, off)) = self.layout.hit(opi, (o.x - opr.left()) / s, (o.y - opr.top()) / s)
+                    {
+                        self.ed.set_caret(Pos { path, off }, false);
+                    }
+                    let (x, yy) = ((pos.x - pr.left()) / s, (pos.y - pr.top()) / s);
+                    if let Some(li) = self.layout.hit_line(pi, x, yy) {
+                        let extend = resp.dragged() || shift;
+                        let off = self.layout.lines[li].offset_at(x);
+                        self.place(li, off, extend);
+                        self.goal_x = None;
+                        self.blink = Instant::now();
+                        // A click on a picture selects it.
+                        if resp.clicked() && !shift {
+                            let path = self.layout.lines[li].path.clone();
+                            for o in [off, off.saturating_sub(1)] {
+                                if let Some((pg, b)) = picture_size::picture_box(&self.ed, &self.layout, &path, o)
+                                    && pg == pi
+                                    && b.contains(Pos2::new(x, yy))
+                                {
+                                    self.ed.set_caret(Pos { path: path.clone(), off: o }, false);
+                                    self.ed.set_caret(Pos { path: path.clone(), off: o + 1 }, true);
+                                    break;
                                 }
                             }
                         }
                     }
-                    self.dragging = resp.dragged() || resp.drag_started();
                 }
-                if resp.triple_clicked() {
-                    self.select_paragraph();
-                } else if resp.double_clicked() {
-                    self.select_word();
-                }
+                self.dragging = resp.dragged() || resp.drag_started();
             }
-            if resp.drag_stopped() {
-                self.dragging = false;
+            if resp.triple_clicked() {
+                self.select_paragraph();
+            } else if resp.double_clicked() {
+                self.select_word();
             }
-            // 모양 복사: the style picked up goes on what was just selected.
-            if (resp.drag_stopped() || resp.double_clicked() || resp.triple_clicked())
-                && self.ed.selection().is_some()
-                && self.painter.apply(&mut self.ed)
-            {
-                self.status.clear();
-            }
-            if focused && !self.confirm_close && !self.confirm_lossy && !self.choose_format && self.page_dlg.is_none() && self.hf_dlg.is_none() && self.recovery.leftovers.is_empty() && !self.hanja.is_open() && !self.translate.is_open() && !self.picker.is_open() {
-                self.handle_keys(ctx);
-            }
-        });
-        let _ = caret_rect;
+        }
+        if resp.drag_stopped() {
+            self.dragging = false;
+        }
+        // 모양 복사: the style picked up goes on what was just selected.
+        if (resp.drag_stopped() || resp.double_clicked() || resp.triple_clicked())
+            && self.ed.selection().is_some()
+            && self.painter.apply(&mut self.ed)
+        {
+            self.status.clear();
+        }
     }
 
 }
