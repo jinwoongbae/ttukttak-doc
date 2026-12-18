@@ -26,6 +26,8 @@ New-Item -ItemType Directory -Force $out | Out-Null
 Copy-Item target\release\ttukttak-doc.exe $out
 Copy-Item LICENSE, README.md $out
 Copy-Item third_party\fonts (Join-Path $out 'fonts') -Recurse
+# 뚝딱체 (Bold, Bold Italic), the series' own typeface, from the repository.
+Copy-Item assets\fonts\* (Join-Path $out 'fonts') -Recurse -Force
 
 $zip = Join-Path $root "dist\$name.zip"
 if (Test-Path $zip) { Remove-Item -Force $zip }

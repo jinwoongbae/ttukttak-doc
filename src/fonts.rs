@@ -115,6 +115,9 @@ impl FontDb {
             }
         }
         dirs.push(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("third_party").join("fonts"));
+        // 뚝딱체 and its italic, kept in the repository (packaged into the
+        // same fonts folder next to the exe).
+        dirs.push(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("assets").join("fonts"));
         if let Some(w) = std::env::var_os("WINDIR") {
             dirs.push(PathBuf::from(w).join("Fonts"));
         } else {
@@ -441,5 +444,21 @@ mod tests {
         assert!(db.get("없는글꼴", false, false).is_some());
         let f = &db.fonts[a.id];
         assert!(f.has('가') && f.ascent > 0.5);
+    }
+
+    /// 뚝딱체 is there by either name, and italic text gets its own italic
+    /// face instead of a slanted copy of the upright one.
+    #[test]
+    fn ttukttak_has_a_real_italic() {
+        let mut db = FontDb::system();
+        assert!(db.families().iter().any(|n| n == "뚝딱체"));
+        let up = db.get("뚝딱체", false, false).unwrap();
+        assert_eq!(up.id, db.get("Ttukttak", false, false).unwrap().id);
+        let it = db.get("뚝딱체", false, true).unwrap();
+        assert_ne!(it.id, up.id);
+        assert!(!it.fake_italic && !up.fake_bold);
+        let bi = db.get("뚝딱체", true, true).unwrap();
+        assert_eq!((bi.id, bi.fake_bold, bi.fake_italic), (it.id, false, false));
+        assert!(db.fonts[it.id].has('똠'));
     }
 }
