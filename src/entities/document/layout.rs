@@ -617,41 +617,16 @@ impl<'a> Layouter<'a> {
             _ => t.out_margin[0].min((width - tw).max(0.0)),
         };
         // Lay out every cell's content.
-        let mut laid: Vec<(Vec<Chunk>, f32)> = Vec::with_capacity(t.cells.len());
-        for (ci, c) in t.cells.iter().enumerate() {
-            let cw = colx[(c.col + c.cols).min(cols)] - colx[c.col.min(cols)];
-            let inner = (cw - c.margin[0] - c.margin[1]).max(4.0);
-            path.push(ci);
-            let chunks = self.blocks(&c.blocks, path, inner);
-            path.pop();
-            let mut h = 0.0;
-            for (k, ch) in chunks.iter().enumerate() {
-                h += ch.h + if k > 0 { ch.before } else { 0.0 };
-            }
-            laid.push((chunks, h + c.margin[2] + c.margin[3]));
-        }
-        let mut rh: Vec<f32> = t.row_heights.clone();
-        for (c, (_, h)) in t.cells.iter().zip(&laid) {
-            if c.rows == 1 && c.row < rows {
-                rh[c.row] = rh[c.row].max(*h);
-            }
-        }
-        for (c, (_, h)) in t.cells.iter().zip(&laid) {
-            if c.rows > 1 && c.row < rows {
-                let end = (c.row + c.rows).min(rows);
-                let have: f32 = rh[c.row..end].iter().sum();
-                if *h > have {
-                    rh[end - 1] += h - have;
-                }
-            }
-        }
+        // Lay out every cell's content; then the rows' heights.
+        let laid = self.lay_cells(t, path, &colx);
+        let rh = row_heights(t, rows, &laid);
         let mut rowy = vec![0f32; rows + 1];
         for r in 0..rows {
             rowy[r + 1] = rowy[r] + rh[r];
         }
         // One chunk per row; a cell spanning rows goes with its first row.
         let mut out: Vec<Chunk> = (0..rows).map(|r| Chunk { h: rh[r], ..Default::default() }).collect();
-        for ((ci, c), (chunks, content_h)) in t.cells.iter().enumerate().zip(laid) {
+        for (c, (chunks, content_h)) in t.cells.iter().zip(laid) {
             if c.row >= rows {
                 continue;
             }
@@ -660,42 +635,7 @@ impl<'a> Layouter<'a> {
             let end = (c.row + c.rows).min(rows);
             let h = rowy[end] - rowy[c.row];
             let bf = self.doc.border_fills.get(c.bf).cloned().unwrap_or_default();
-            let row = &mut out[c.row];
-            if let Some(fill) = bf.fill {
-                row.items.push(Item::Rect { x, y: 0.0, w, h, color: fill });
-            }
-            let spare = h - content_h;
-            let dy = c.margin[2]
-                + match c.valign {
-                    VAlign::Top => 0.0,
-                    VAlign::Center => spare / 2.0,
-                    VAlign::Bottom => spare,
-                };
-            let mut yy = dy;
-            for (k, mut ch) in chunks.into_iter().enumerate() {
-                if k > 0 {
-                    yy += ch.before;
-                }
-                ch.shift(x + c.margin[0], yy);
-                for l in &mut ch.lines {
-                    l.left = x;
-                    l.right = x + w;
-                }
-                yy += ch.h;
-                row.items.extend(ch.items);
-                row.lines.extend(ch.lines);
-            }
-            let _ = ci;
-            for (b, x1, y1, x2, y2) in [
-                (bf.top, x, 0.0, x + w, 0.0),
-                (bf.bottom, x, h, x + w, h),
-                (bf.left, x, 0.0, x, h),
-                (bf.right, x + w, 0.0, x + w, h),
-            ] {
-                if b.visible() {
-                    row.items.push(Item::Line { x1, y1, x2, y2, width: b.width, color: b.color, kind: b.kind });
-                }
-            }
+            place_cell(&mut out[c.row], c, chunks, content_h, (x, w, h), &bf);
         }
         if let Some(first) = out.first_mut() {
             first.before = t.out_margin[2];
@@ -704,6 +644,86 @@ impl<'a> Layouter<'a> {
             last.h += t.out_margin[3];
         }
         out
+    }
+
+    /// Each cell's content laid out at its width, and the height it needs
+    /// (with its margins).
+    fn lay_cells(&mut self, t: &Table, path: &mut Vec<usize>, colx: &[f32]) -> Vec<(Vec<Chunk>, f32)> {
+        let cols = t.col_widths.len();
+    let mut laid: Vec<(Vec<Chunk>, f32)> = Vec::with_capacity(t.cells.len());
+    for (ci, c) in t.cells.iter().enumerate() {
+        let cw = colx[(c.col + c.cols).min(cols)] - colx[c.col.min(cols)];
+        let inner = (cw - c.margin[0] - c.margin[1]).max(4.0);
+        path.push(ci);
+        let chunks = self.blocks(&c.blocks, path, inner);
+        path.pop();
+        let mut h = 0.0;
+        for (k, ch) in chunks.iter().enumerate() {
+            h += ch.h + if k > 0 { ch.before } else { 0.0 };
+        }
+        laid.push((chunks, h + c.margin[2] + c.margin[3]));
+    }
+        laid
+    }
+}
+
+/// The rows' heights: at least as set, tall enough for one-row cells, and
+/// the last row of a span taking what a taller spanning cell still needs.
+fn row_heights(t: &Table, rows: usize, laid: &[(Vec<Chunk>, f32)]) -> Vec<f32> {
+    let mut rh: Vec<f32> = t.row_heights.clone();
+    for (c, (_, h)) in t.cells.iter().zip(laid) {
+        if c.rows == 1 && c.row < rows {
+            rh[c.row] = rh[c.row].max(*h);
+        }
+    }
+    for (c, (_, h)) in t.cells.iter().zip(laid) {
+        if c.rows > 1 && c.row < rows {
+            let end = (c.row + c.rows).min(rows);
+            let have: f32 = rh[c.row..end].iter().sum();
+            if *h > have {
+                rh[end - 1] += h - have;
+            }
+        }
+    }
+    rh
+}
+
+/// One cell in its row: background, content (aligned up, middle or down),
+/// and borders. `(x, w, h)` is its box.
+fn place_cell(row: &mut Chunk, c: &crate::entities::document::model::Cell, chunks: Vec<Chunk>, content_h: f32, (x, w, h): (f32, f32, f32), bf: &crate::entities::document::model::BorderFill) {
+    if let Some(fill) = bf.fill {
+        row.items.push(Item::Rect { x, y: 0.0, w, h, color: fill });
+    }
+    let spare = h - content_h;
+    let dy = c.margin[2]
+        + match c.valign {
+            VAlign::Top => 0.0,
+            VAlign::Center => spare / 2.0,
+            VAlign::Bottom => spare,
+        };
+    let mut yy = dy;
+    for (k, mut ch) in chunks.into_iter().enumerate() {
+        if k > 0 {
+            yy += ch.before;
+        }
+        ch.shift(x + c.margin[0], yy);
+        for l in &mut ch.lines {
+            l.left = x;
+            l.right = x + w;
+        }
+        yy += ch.h;
+        row.items.extend(ch.items);
+        row.lines.extend(ch.lines);
+    }
+    for (b, x1, y1, x2, y2) in [
+        (bf.top, x, 0.0, x + w, 0.0),
+        (bf.bottom, x, h, x + w, h),
+        (bf.left, x, 0.0, x, h),
+        (bf.right, x + w, 0.0, x + w, h),
+    ] {
+        if b.visible() {
+            row.items.push(Item::Line { x1, y1, x2, y2, width: b.width, color: b.color, kind: b.kind });
+        }
     }
 }
 
