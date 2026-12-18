@@ -1773,16 +1773,10 @@ impl App {
 
     fn toolbar(&mut self, ui: &mut egui::Ui) {
         ui.add_space(4.0);
-        let mut bar = egui::ScrollArea::horizontal().scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden);
-        // Checks: TTDOC_TOOLBAR_X=2000 shows the toolbar's far end.
-        if self.capture.is_some()
-            && let Some(x) = std::env::var("TTDOC_TOOLBAR_X").ok().and_then(|v| v.parse::<f32>().ok())
+        // Groups that do not fit go on to a second row, so no button is out of sight.
         {
-            bar = bar.horizontal_scroll_offset(x);
-        }
-        bar.show(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 2.0;
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = egui::vec2(2.0, 4.0);
                 ui.add_space(4.0);
                 group(ui, "파일", |ui| {
                     if tool_button(ui, Icon::New, "새 문서", "새 문서 (Ctrl+N)").clicked() {
@@ -1856,7 +1850,7 @@ impl App {
                     }
                 });
             });
-        });
+        }
     }
 
     fn doc_fonts(&self) -> Vec<String> {
@@ -3007,7 +3001,22 @@ impl eframe::App for App {
 
 /// A ribbon group: its tools, a caption underneath, a divider after.
 fn group(ui: &mut egui::Ui, title: &str, add: impl FnOnce(&mut egui::Ui)) {
-    ui.vertical(|ui| {
+    // A group that will not fit goes whole to the next row (its width as last drawn).
+    let id = egui::Id::new(("toolbar-group", title));
+    let room = ui.max_rect().right() - ui.cursor().left();
+    if let Some(w) = ui.data(|d| d.get_temp::<f32>(id))
+        && w > room
+        && ui.cursor().left() > ui.max_rect().left() + 10.0
+    {
+        ui.end_row();
+    }
+    let w = group_body(ui, title, add);
+    ui.data_mut(|d| d.insert_temp(id, w));
+}
+
+/// Draws a group; how wide it came out, with its divider.
+fn group_body(ui: &mut egui::Ui, title: &str, add: impl FnOnce(&mut egui::Ui)) -> f32 {
+    let body = ui.vertical(|ui| {
         ui.spacing_mut().item_spacing.y = 0.0;
         let row = ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 1.0;
@@ -3021,6 +3030,8 @@ fn group(ui: &mut egui::Ui, title: &str, add: impl FnOnce(&mut egui::Ui)) {
     let (r, _) = ui.allocate_exact_size(egui::vec2(1.0, 66.0), Sense::hover());
     ui.painter().vline(r.center().x, r.y_range(), Stroke::new(1.0, theme::BORDER));
     ui.add_space(5.0);
+    // The group and its divider (measured apart: the divider may have wrapped).
+    body.response.rect.width() + 11.0
 }
 
 /// Big icon-over-label button.
