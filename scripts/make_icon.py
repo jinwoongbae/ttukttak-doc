@@ -1,5 +1,6 @@
 """Draws the 뚝딱 app icons: assets/icon.png (256 px) and assets/icon.ico for
-뚝딱문서, and the whole family in assets/brand/.
+뚝딱문서, and the whole family in assets/brand/. The same script lives in
+ttukttak-cad (with its Store logos too); keep the two alike.
 
 Every 뚝딱 program uses the same icon: a rounded square in one solid
 colour, the brand mark in white, and below it the program's three-letter
