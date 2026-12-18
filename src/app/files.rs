@@ -3,43 +3,24 @@
 use super::*;
 
 impl App {
-    pub(super) fn remember_file(&mut self, p: &std::path::Path) {
-        let p = std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
-        let p = PathBuf::from(p.to_string_lossy().trim_start_matches(r"\\?\").to_string());
-        self.recent_files.retain(|q| q != &p);
-        self.recent_files.insert(0, p);
-        self.recent_files.truncate(12);
-    }
-
-    /// Writes recovery copies of documents with unsaved changes, every so often.
     pub(super) fn autosave(&mut self) {
-        if self.last_autosave.elapsed() < crate::features::recovery::model::EVERY {
-            return;
-        }
-        self.last_autosave = Instant::now();
-        let mut docs: Vec<(&Editor, u64)> = vec![(&self.ed, self.uid)];
+        let mut docs = vec![(&self.ed.doc, self.ed.dirty, self.uid)];
         for t in self.tabs.iter().flatten() {
-            docs.push((&t.ed, t.uid));
+            docs.push((&t.ed.doc, t.ed.dirty, t.uid));
         }
-        for (ed, uid) in docs {
-            if ed.dirty {
-                let _ = crate::features::recovery::model::write(&ed.doc, self.session, uid);
-            } else {
-                crate::features::recovery::model::remove(self.session, uid);
-            }
-        }
+        self.recovery.tick(docs);
     }
 
     /// "Recover the documents left unsaved last time?"
     pub(super) fn recover_window(&mut self, ctx: &egui::Context) {
         use crate::features::recovery::ui::Answer;
-        if self.recover.is_empty() {
+        if self.recovery.leftovers.is_empty() {
             return;
         }
-        let answer = crate::features::recovery::ui::ask(ctx, &self.recover);
+        let answer = crate::features::recovery::ui::ask(ctx, &self.recovery.leftovers);
         match answer {
             Some(Answer::Restore) => {
-                for (copy, from) in std::mem::take(&mut self.recover) {
+                for (copy, from) in std::mem::take(&mut self.recovery.leftovers) {
                     match crate::entities::document::api::open(&copy) {
                         Ok(mut d) => {
                             // Saving goes where the user says, never over the copy.
@@ -63,11 +44,11 @@ impl App {
                 self.relayout();
             }
             Some(Answer::Discard) => {
-                for (copy, _) in std::mem::take(&mut self.recover) {
+                for (copy, _) in std::mem::take(&mut self.recovery.leftovers) {
                     crate::features::recovery::model::discard(&copy);
                 }
             }
-            Some(Answer::Later) => self.recover.clear(),
+            Some(Answer::Later) => self.recovery.leftovers.clear(),
             None => {}
         }
     }
@@ -93,7 +74,7 @@ impl App {
         }
         match crate::entities::document::api::open(&p) {
             Ok(d) => {
-                self.remember_file(&p);
+                self.recent.remember(&p);
                 let status = skipped_message(&d);
                 if self.ed.doc.path.is_none() && !self.ed.dirty {
                     self.ed = Editor::new(d);
@@ -150,8 +131,8 @@ impl App {
                 // What could not be kept is not in the saved file either.
                 self.ed.doc.skipped.clear();
                 self.ed.saved();
-                crate::features::recovery::model::remove(self.session, self.uid);
-                self.remember_file(&p);
+                self.recovery.forget(self.uid);
+                self.recent.remember(&p);
                 self.status = format!("저장했습니다: {}", p.display());
                 true
             }

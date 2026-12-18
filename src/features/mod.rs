@@ -13,6 +13,7 @@ pub mod insert_picture;
 pub mod insert_symbol;
 pub mod page_setup;
 pub mod picture_size;
+pub mod recent_files;
 pub mod recovery;
 pub mod save_format;
 pub mod table;

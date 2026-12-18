@@ -4,7 +4,7 @@
 //! the next start.
 
 use std::path::{Path, PathBuf};
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 use crate::entities::document::model::Document;
 
@@ -82,4 +82,47 @@ pub fn leftovers() -> Vec<(PathBuf, Option<PathBuf>)> {
 pub fn discard(p: &Path) {
     let _ = std::fs::remove_file(p);
     let _ = std::fs::remove_file(p.with_extension("from"));
+}
+
+/// This run's recovery copies: its number, when they were last written, and
+/// the copies an earlier run left behind (to offer back). Dropping it at a
+/// clean end removes this run's copies.
+pub struct Recovery {
+    session: u64,
+    last: Instant,
+    pub leftovers: Vec<(PathBuf, Option<PathBuf>)>,
+}
+
+impl Recovery {
+    pub fn start() -> Recovery {
+        Recovery { session: session(), last: Instant::now(), leftovers: leftovers() }
+    }
+
+    /// Every so often: a copy of each document with unsaved edits, none for
+    /// the others. `docs` are (document, has unsaved edits, tab id).
+    pub fn tick<'a>(&mut self, docs: impl IntoIterator<Item = (&'a Document, bool, u64)>) {
+        if self.last.elapsed() < EVERY {
+            return;
+        }
+        self.last = Instant::now();
+        for (doc, dirty, uid) in docs {
+            if dirty {
+                let _ = write(doc, self.session, uid);
+            } else {
+                remove(self.session, uid);
+            }
+        }
+    }
+
+    /// The tab `uid` was saved or closed: its copy is not needed.
+    pub fn forget(&self, uid: u64) {
+        remove(self.session, uid);
+    }
+}
+
+impl Drop for Recovery {
+    fn drop(&mut self) {
+        // A clean end: this run's recovery copies are not needed.
+        remove_session(self.session);
+    }
 }

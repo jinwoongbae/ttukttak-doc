@@ -7,7 +7,7 @@ impl App {
     pub(super) fn checks(&mut self, ctx: &egui::Context) {
         if self.frames == 3 && self.capture.is_some() {
             // Screenshots for checking are not about recovery copies.
-            self.recover.clear();
+            self.recovery.leftovers.clear();
             // For checking the font pickers in screenshots.
             match std::env::var("TTDOC_SHOW").as_deref() {
                 Ok("fontwin") => self.picker.open_window(),

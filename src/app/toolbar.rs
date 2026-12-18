@@ -72,18 +72,9 @@ impl App {
                     let resp = tool_button(ui, Icon::Recent, "최근", "최근에 연 문서");
                     egui::Popup::from_toggle_button_response(&resp).id(egui::Id::new("recent-files")).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
                         ui.set_min_width(320.0);
-                        section_title(ui, "최근 문서");
-                        let list: Vec<PathBuf> = self.recent_files.iter().filter(|p| p.exists()).cloned().collect();
-                        if list.is_empty() {
-                            ui.label(egui::RichText::new("아직 연 문서가 없습니다").color(theme::TEXT_DIM));
-                        }
-                        for p in list {
-                            let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-                            let dir = p.parent().map(|d| d.to_string_lossy().into_owned()).unwrap_or_default();
-                            if ui.add(egui::Button::new(egui::RichText::new(name).color(theme::TEXT)).frame(false)).on_hover_text(&dir).clicked() {
-                                self.open(p.clone());
-                                ui.close();
-                            }
+                        if let Some(p) = crate::features::recent_files::ui::list(ui, &self.recent) {
+                            self.open(p);
+                            ui.close();
                         }
                     });
                     if tool_button(ui, Icon::Save, "저장", "저장 (Ctrl+S)").clicked() {

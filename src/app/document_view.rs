@@ -308,7 +308,7 @@ impl App {
             {
                 self.status.clear();
             }
-            if focused && !self.confirm_close && !self.confirm_lossy && !self.choose_format && self.page_dlg.is_none() && self.hf_dlg.is_none() && self.recover.is_empty() && !self.hanja.is_open() && !self.translate.is_open() && !self.picker.is_open() {
+            if focused && !self.confirm_close && !self.confirm_lossy && !self.choose_format && self.page_dlg.is_none() && self.hf_dlg.is_none() && self.recovery.leftovers.is_empty() && !self.hanja.is_open() && !self.translate.is_open() && !self.picker.is_open() {
                 self.handle_keys(ctx);
             }
         });

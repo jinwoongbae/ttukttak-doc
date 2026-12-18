@@ -104,7 +104,7 @@ src/
   features/   사용자가 하는 일 하나씩
               translate, hanja, han_eng_fix, find_replace, page_setup, header_footer,
               text_color, font_pick, font_size, format_painter, insert_symbol, insert_date,
-              insert_picture, picture_size, table, save_format, recovery
+              insert_picture, picture_size, table, save_format, recovery, recent_files
   entities/   document (모델, 배치, 그리기, hwp·hwpx·docx·pdf 읽고 쓰기)
               editor (커서, 고치기, 되돌리기, 목록, 표, 그림, 쪽)
   shared/     ui (테마, 아이콘, 버튼) · lib (글꼴, xml, 문자 종류, 자판 변환)

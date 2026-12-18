@@ -79,7 +79,7 @@ impl App {
     }
 
     pub(super) fn close_now(&mut self) {
-        crate::features::recovery::model::remove(self.session, self.uid);
+        self.recovery.forget(self.uid);
         self.preedit.clear();
         if self.tabs.len() == 1 {
             // The last tab becomes an empty document instead.

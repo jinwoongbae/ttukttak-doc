@@ -83,16 +83,15 @@ pub struct App {
     confirm_lossy: bool,
     /// 모양 복사.
     painter: crate::features::format_painter::model::FormatPainter,
-    /// Files opened or saved lately, newest first.
-    recent_files: Vec<PathBuf>,
+    /// Files opened or saved lately.
+    recent: crate::features::recent_files::model::RecentFiles,
     /// The 머리말·꼬리말 window: header, footer, page number place.
     hf_dlg: Option<crate::features::header_footer::ui::Dialog>,
     status_bar: crate::widgets::status_bar::StatusBar,
     /// The selected picture's resize handle.
     pic_handle: crate::features::picture_size::ui::PictureHandle,
-    /// This run's number, for its recovery copies, and when they were last written.
-    session: u64,
-    last_autosave: Instant,
+    /// Recovery copies: this run's, and an earlier run's to offer back.
+    recovery: crate::features::recovery::model::Recovery,
     /// 한자 변환 list: the letter's place and what it can become.
     hanja: crate::features::hanja::ui::Picker,
     /// The 번역 window, while open.
@@ -101,8 +100,6 @@ pub struct App {
     /// and whether the one row is wider than the window.
     toolbar_wrap: bool,
     toolbar_overflow: bool,
-    /// Recovery copies left by a run that did not end cleanly, to offer back.
-    recover: Vec<(PathBuf, Option<PathBuf>)>,
     dragging: bool,
     confirm_close: bool,
     /// What to do once the "save first?" question is answered.
@@ -143,13 +140,6 @@ pub struct App {
     /// The active document's tab id (keeps each tab's scroll position apart).
     uid: u64,
     next_uid: u64,
-}
-
-impl Drop for App {
-    fn drop(&mut self) {
-        // A clean end: this run's recovery copies are not needed.
-        crate::features::recovery::model::remove_session(self.session);
-    }
 }
 
 impl App {
@@ -193,7 +183,7 @@ impl App {
             view_h: 600.0,
             confirm_lossy: false,
             painter: Default::default(),
-            recent_files: cc.storage.and_then(|st| st.get_string("recent_files")).map(|v| v.split('\u{1f}').filter(|x| !x.is_empty()).map(PathBuf::from).collect()).unwrap_or_default(),
+            recent: crate::features::recent_files::model::RecentFiles::load(cc.storage),
             hf_dlg: None,
             hanja: Default::default(),
             toolbar_wrap: cc.storage.and_then(|st| st.get_string("toolbar_wrap")).is_some_and(|v| v == "1"),
@@ -201,9 +191,7 @@ impl App {
             translate: crate::features::translate::ui::Translate::load(cc.storage),
             status_bar: Default::default(),
             pic_handle: Default::default(),
-            session: crate::features::recovery::model::session(),
-            last_autosave: Instant::now(),
-            recover: crate::features::recovery::model::leftovers(),
+            recovery: crate::features::recovery::model::Recovery::start(),
             dragging: false,
             confirm_close: false,
             pending: None,
@@ -322,7 +310,7 @@ impl eframe::App for App {
         self.symbols.save(storage);
         self.translate.save(storage);
         storage.set_string("toolbar_wrap", if self.toolbar_wrap { "1" } else { "0" }.into());
-        storage.set_string("recent_files", self.recent_files.iter().map(|p| p.to_string_lossy().into_owned()).collect::<Vec<_>>().join("\u{1f}"));
+        self.recent.save(storage);
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
