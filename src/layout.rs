@@ -598,8 +598,17 @@ impl<'a> Layouter<'a> {
             for (k, at) in atoms[a..b].iter().enumerate() {
                 xs.push(x);
                 let style = self.doc.char_styles.get(at.cs).cloned().unwrap_or_default();
-                // Spaces at the end of a line take no room (HWP and Word both).
-                let mut w = if a + k < vis_end { at.w } else { 0.0 };
+                // Spaces at the end of a line do not count for alignment
+                // (HWP and Word both), but the caret still moves over them,
+                // up to the right edge, so a space just typed shows.
+                let trailing_space = a + k >= vis_end && matches!(at.kind, AtomKind::Char { c, .. } if c == ' ' || c == '\u{3000}');
+                let mut w = if a + k < vis_end {
+                    at.w
+                } else if trailing_space {
+                    at.w.min((lead + avail - x).max(0.0))
+                } else {
+                    0.0
+                };
                 if a + k < vis_end {
                     if matches!(at.kind, AtomKind::Char { c, .. } if c == ' ') {
                         w += gap_space;
@@ -608,7 +617,7 @@ impl<'a> Layouter<'a> {
                         w += gap_char;
                     }
                 }
-                if let Some(hl) = style.highlight {
+                if let Some(hl) = style.highlight.filter(|_| a + k < vis_end) {
                     chunk.items.push(Item::Rect { x, y: base - style.size * 0.9, w, h: style.size * 1.15, color: hl });
                 }
                 match &at.kind {
@@ -784,6 +793,23 @@ mod tests {
             p.insert_text(0, text, 0);
         }
         d
+    }
+
+    /// A space typed at the end of the text moves the caret on, though it
+    /// takes no room for alignment.
+    #[test]
+    fn caret_moves_over_a_space_at_the_end() {
+        let mut fonts = FontDb::system();
+        if fonts.get("맑은 고딕", false, false).is_none() {
+            return;
+        }
+        let path = ParaPath(vec![0, 0]);
+        for text in ["가나", "가나 ", "가나  "] {
+            let l = Layouter::run(&doc_with(text), &mut fonts);
+            let n = text.chars().count();
+            let x = |o| l.caret(&path, o).unwrap().1;
+            assert!(x(n) > x(n - 1), "{text:?}: {} {}", x(n - 1), x(n));
+        }
     }
 
     #[test]

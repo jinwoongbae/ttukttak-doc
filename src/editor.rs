@@ -163,9 +163,14 @@ impl Editor {
         } else {
             self.anchor = None;
         }
+        // A style picked for the next letter (font, size …) stays when the
+        // caret is put back where it was, as when clicking into the page to
+        // start typing after choosing a font.
+        if extend || p != self.caret {
+            self.pending_style = None;
+        }
         self.caret = p;
         self.typing = false;
-        self.pending_style = None;
         self.clamp();
     }
 
@@ -981,6 +986,24 @@ mod tests {
         e.caret.off = 1;
         e.delete();
         assert!(e.redo());
+    }
+
+    /// A font chosen before typing is used for what is typed, also after
+    /// clicking back into the page at the same place; moving elsewhere drops it.
+    #[test]
+    fn font_chosen_before_typing_sticks() {
+        let mut e = Editor::new(Document::blank());
+        let here = e.caret.clone();
+        e.restyle(&|s| s.font = "뚝딱체".into());
+        e.set_caret(here.clone(), false);
+        e.insert("가");
+        let font = |e: &Editor| e.doc.char_styles[e.style_here()].font.clone();
+        assert_eq!(font(&e), "뚝딱체");
+        let mut e = ed("ab");
+        e.caret.off = 2;
+        e.restyle(&|s| s.font = "뚝딱체".into());
+        e.set_caret(Pos { path: e.caret.path.clone(), off: 0 }, false);
+        assert_ne!(font(&e), "뚝딱체");
     }
 
     #[test]
