@@ -30,6 +30,9 @@ pub struct Editor {
     pub pending_style: Option<usize>,
     order: Vec<ParaPath>,
     order_version: u64,
+    /// The document as opened or last saved, so that undoing or deleting
+    /// back to it is not "changed".
+    clean: Document,
 }
 
 const UNDO_LIMIT: usize = 200;
@@ -50,7 +53,9 @@ impl Editor {
             pending_style: None,
             order: Vec::new(),
             order_version: 0,
+            clean: Document::default(),
         };
+        e.clean = e.doc.clone();
         e.refresh_order();
         e
     }
@@ -99,7 +104,7 @@ impl Editor {
     }
 
     fn changed(&mut self) {
-        self.dirty = true;
+        self.dirty = !self.same_as_clean();
         self.version += 1;
     }
 
@@ -903,8 +908,21 @@ impl Editor {
         self.clamp();
     }
 
+    /// Whether the document reads the same as when opened or saved. Styles
+    /// are only ever added to the tables, so the same text pointing at the
+    /// same entries of the old tables is the same document.
+    fn same_as_clean(&self) -> bool {
+        let (d, c) = (&self.doc, &self.clean);
+        d.sections == c.sections
+            && d.char_styles.starts_with(&c.char_styles)
+            && d.para_styles.starts_with(&c.para_styles)
+            && d.border_fills.starts_with(&c.border_fills)
+            && d.images.starts_with(&c.images)
+    }
+
     /// Marks the document as saved.
     pub fn saved(&mut self) {
+        self.clean = self.doc.clone();
         self.dirty = false;
         self.typing = false;
     }
@@ -1004,6 +1022,25 @@ mod tests {
         e.restyle(&|s| s.font = "뚝딱체".into());
         e.set_caret(Pos { path: e.caret.path.clone(), off: 0 }, false);
         assert_ne!(font(&e), "뚝딱체");
+    }
+
+    /// Typing and then deleting it all, or undoing it, leaves nothing to save.
+    #[test]
+    fn back_to_the_saved_text_is_not_a_change() {
+        let mut e = Editor::new(Document::blank());
+        e.insert("안녕");
+        assert!(e.dirty);
+        e.backspace();
+        e.backspace();
+        assert!(!e.dirty);
+        e.insert("가");
+        e.undo();
+        assert!(!e.dirty);
+        e.restyle(&|s| s.font = "뚝딱체".into());
+        e.insert("나");
+        e.saved();
+        e.backspace();
+        assert!(e.dirty);
     }
 
     #[test]
