@@ -504,7 +504,7 @@ impl App {
     fn open_hanja(&mut self) {
         match self.ed.hanja_target() {
             Some(t) => self.hanja_pick = Some(t),
-            None => self.status = "한자로 바꿀 글자 뒤에 커서를 두고 F9를 누르세요".into(),
+            None => self.status = "한자로 바꿀 글자 뒤에 커서를 두고 한자 키나 F9를 누르세요".into(),
         }
     }
 
@@ -1746,7 +1746,7 @@ impl App {
         if tool_button(ui, Icon::PageBreak, "쪽 나눔", "쪽 나누기: 여기서 다음 쪽으로 넘기기 (Ctrl+Enter)").clicked() {
             self.page_break();
         }
-        if tool_button(ui, Icon::Hanja, "한자", "한자로 바꾸기 (F9): 커서 앞 글자(또는 고른 한 글자)를 한자로, 한자는 한글로").clicked() {
+        if tool_button(ui, Icon::Hanja, "한자", "한자로 바꾸기 (한자 키, F9): 커서 앞 글자(또는 고른 한 글자)를 한자로, 한자는 한글로").clicked() {
             self.open_hanja();
         }
         let resp = tool_button(ui, Icon::Symbol, "기호", "특수 문자: 기호, 원 숫자, 단위 넣기");
@@ -2324,6 +2324,17 @@ impl eframe::App for App {
         if !self.preedit.is_empty() && ctx.input(|i| i.pointer.any_pressed()) {
             self.commit_preedit();
         }
+        // The 한자 key: the Korean input method takes it before the program sees
+        // it, so ask Windows whether it went down. A syllable still being
+        // composed is finished first, so the input method's own list stays shut.
+        if hanja_key_pressed()
+            && ctx.input(|i| i.viewport().focused) != Some(false)
+            && ctx.memory(|m| m.has_focus(egui::Id::new("document")))
+            && self.hanja_pick.is_none()
+        {
+            self.commit_preedit();
+            self.open_hanja();
+        }
         if std::mem::take(&mut self.want_focus) {
             ctx.memory_mut(|m| m.request_focus(egui::Id::new("document")));
         }
@@ -2652,6 +2663,27 @@ fn deco_button(ui: &mut egui::Ui, deco: Deco, on: bool, tip: &str) -> egui::Resp
         }
     }
     resp.on_hover_text(tip)
+}
+
+/// Whether the 한자 key went down since the last look.
+#[cfg(windows)]
+fn hanja_key_pressed() -> bool {
+    #[link(name = "user32")]
+    unsafe extern "system" {
+        fn GetAsyncKeyState(key: i32) -> i16;
+    }
+    const VK_HANJA: i32 = 0x19;
+    // The low bit: pressed since the last call; the high bit: held down now.
+    static WAS_DOWN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    let st = unsafe { GetAsyncKeyState(VK_HANJA) };
+    let down = st < 0;
+    let was = WAS_DOWN.swap(down, std::sync::atomic::Ordering::Relaxed);
+    (down && !was) || (!down && st & 1 != 0)
+}
+
+#[cfg(not(windows))]
+fn hanja_key_pressed() -> bool {
+    false
 }
 
 /// 가+ / 가-: the letter with a small crisp + or − beside it.

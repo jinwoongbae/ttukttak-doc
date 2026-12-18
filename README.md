@@ -43,7 +43,7 @@ PC에 없는 글꼴은 비슷한 글꼴로 대신합니다. 함초롬바탕·한
 
 ### 한자 변환
 
-글자 뒤에서 F9(또는 툴바의 "한자")를 누르면 그 음의 한자 목록이 뜨고, 숫자 1–9나 클릭으로 바꿉니다. 한자 뒤에서 누르면 한글로 돌아갑니다. 한 글자씩 바꿉니다. 자료는 유니코드 문자 데이터베이스(Unihan)의 kHangul 읽기에서 만든 `src/hanja.txt`입니다(© Unicode, Inc., [Unicode License](https://www.unicode.org/terms_of_use.html)). 다시 만들려면 `python scripts/make_hanja.py Unihan.zip`.
+글자 뒤에서 한자 키나 F9(또는 툴바의 "한자")를 누르면 그 음의 한자 목록이 뜨고, 숫자 1–9나 클릭으로 바꿉니다. 한자 뒤에서 누르면 한글로 돌아갑니다. 한 글자씩 바꿉니다. 자료는 유니코드 문자 데이터베이스(Unihan)의 kHangul 읽기에서 만든 `src/hanja.txt`입니다(© Unicode, Inc., [Unicode License](https://www.unicode.org/terms_of_use.html)). 다시 만들려면 `python scripts/make_hanja.py Unihan.zip`.
 
 ## 배포용 묶음 만들기
 
