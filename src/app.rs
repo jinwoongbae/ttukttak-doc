@@ -179,6 +179,8 @@ struct TranslateUi {
     editing_key: bool,
     /// The service/key/model page instead of the language question.
     settings: bool,
+    /// The settings as they were on coming to that page, for 취소.
+    before: Option<(crate::translate::Service, Vec<crate::translate::Setup>)>,
     key_input: String,
     error: String,
     job: Option<(crate::translate::Job, Vec<crate::editor::Segment>)>,
@@ -614,6 +616,21 @@ impl App {
             ui.horizontal(|ui| {
                 ui.label(egui::RichText::new("번역").heading().color(theme::TEXT));
                 ui.label(egui::RichText::new(self.service.name()).color(theme::TEXT_DIM));
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    // X closes at once, from any page.
+                    let (r, resp) = ui.allocate_exact_size(egui::vec2(24.0, 24.0), Sense::click());
+                    let resp = resp.on_hover_text("닫기").on_hover_cursor(egui::CursorIcon::PointingHand);
+                    let p = ui.painter();
+                    if resp.hovered() {
+                        p.rect_filled(r, 4.0, theme::HOVER);
+                    }
+                    let (c, k) = (r.center(), Stroke::new(1.5, if resp.hovered() { theme::TEXT } else { theme::TEXT_DIM }));
+                    p.line_segment([c + egui::vec2(-5.0, -5.0), c + egui::vec2(5.0, 5.0)], k);
+                    p.line_segment([c + egui::vec2(-5.0, 5.0), c + egui::vec2(5.0, -5.0)], k);
+                    if resp.clicked() {
+                        close = true;
+                    }
+                });
             });
             ui.add_space(8.0);
             if let Some((job, _)) = &t.job {
@@ -674,14 +691,8 @@ impl App {
             if t.editing_key || t.settings || !ready {
                 // Settings: the service, its key (with how to get one), the model.
                 // Come from the language question (a key is there), "← 뒤로" goes back.
+                // Come from the language question (a key is there), 취소 and Esc go back to it.
                 let can_back = ready;
-                if can_back {
-                    if ui.add(egui::Button::new(egui::RichText::new("← 뒤로").color(theme::TEXT)).frame(false)).on_hover_text("번역 화면으로 (Esc)").clicked() {
-                        t.editing_key = false;
-                        t.settings = false;
-                    }
-                    ui.add_space(4.0);
-                }
                 ui.horizontal(|ui| {
                     ui.label(egui::RichText::new("번역 서비스").color(theme::TEXT));
                     let before = self.service;
@@ -798,14 +809,22 @@ impl App {
                 ui.add_space(10.0);
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     let esc = ui.input(|i| i.key_pressed(Key::Escape));
-                    if can_back && esc {
-                        t.editing_key = false;
-                        t.settings = false;
-                    } else if ui.add(egui::Button::new("취소").min_size(egui::vec2(72.0, 30.0))).clicked() || esc {
-                        close = true;
+                    let cancel = ui.add(egui::Button::new("취소").min_size(egui::vec2(72.0, 30.0))).on_hover_text(if can_back { "바꾼 것 없이 번역 화면으로" } else { "닫기" }).clicked();
+                    if cancel || esc {
+                        if can_back {
+                            if let Some((sv, setups)) = t.before.take() {
+                                self.service = sv;
+                                self.setups = setups;
+                            }
+                            t.editing_key = false;
+                            t.settings = false;
+                        } else {
+                            close = true;
+                        }
                     }
                     let ready = !self.service.needs_key() || !self.setup().key.is_empty();
                     if ui.add_enabled(ready, egui::Button::new(egui::RichText::new(if can_back { "완료" } else { "다음" }).color(Color32::WHITE).strong()).fill(theme::ACCENT_DIM).stroke(Stroke::new(1.0, theme::ACCENT)).min_size(egui::vec2(88.0, 30.0))).clicked() {
+                        t.before = None;
                         t.editing_key = false;
                         t.settings = false;
                     }
@@ -847,6 +866,7 @@ impl App {
             ui.horizontal(|ui| {
                 if ui.add(egui::Label::new(egui::RichText::new(format!("⚙ {} · 설정", sv.name())).size(12.0).color(theme::TEXT_DIM)).sense(Sense::click())).on_hover_text("번역 서비스, API 키, 모델 바꾸기").on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                     t.settings = true;
+                    t.before = Some((self.service, self.setups.clone()));
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if ui.add(egui::Button::new("취소").min_size(egui::vec2(72.0, 30.0))).clicked() || ui.input(|i| i.key_pressed(Key::Escape)) {
@@ -891,6 +911,14 @@ impl App {
             None => {}
         }
         if close {
+            // Closed from settings not yet 완료: they stay as they were.
+            if let Some((sv, setups)) = t.before.take() {
+                self.service = sv;
+                self.setups = setups;
+            }
+            if let Some((job, _)) = &t.job {
+                job.cancel();
+            }
             self.want_focus = true;
         } else {
             self.tr = Some(t);
