@@ -1,52 +1,106 @@
-//! 한자 변환: the Han characters read as a Hangul syllable, and back.
-//! The table (src/hanja.txt) comes from the Unicode Character Database's
-//! kHangul readings; see scripts/make_hanja.py.
+//! 한자 변환: Han characters and words for Hangul, and back, with meanings.
+//! The tables come from Unicode's Unihan and libhangul's dictionary; see
+//! scripts/make_hanja.py and THIRD_PARTY_NOTICES.md.
 
 use std::collections::HashMap;
+use std::io::Read;
 use std::sync::OnceLock;
 
-const TABLE: &str = include_str!("hanja.txt");
+const LETTERS: &str = include_str!("hanja.txt");
+const WORDS: &[u8] = include_bytes!("hanja_words.txt.gz");
 
-struct Tables {
+struct Letters {
     hanja: HashMap<char, Vec<char>>,
     hangul: HashMap<char, Vec<char>>,
+    meaning: HashMap<char, &'static str>,
 }
 
-fn tables() -> &'static Tables {
-    static T: OnceLock<Tables> = OnceLock::new();
+fn letters() -> &'static Letters {
+    static T: OnceLock<Letters> = OnceLock::new();
     T.get_or_init(|| {
-        let (mut hanja, mut hangul) = (HashMap::new(), HashMap::<char, Vec<char>>::new());
-        for line in TABLE.lines().filter(|l| !l.starts_with('#')) {
-            let Some((r, chars)) = line.split_once('\t') else { continue };
-            let Some(r) = r.chars().next() else { continue };
-            let v: Vec<char> = chars.chars().collect();
-            for &c in &v {
-                let e = hangul.entry(c).or_default();
-                if !e.contains(&r) {
-                    e.push(r);
-                }
+        let mut t = Letters { hanja: HashMap::new(), hangul: HashMap::new(), meaning: HashMap::new() };
+        for line in LETTERS.lines().filter(|l| !l.starts_with('#')) {
+            let mut f = line.split('\t');
+            let (Some(r), Some(c)) = (f.next().and_then(|s| s.chars().next()), f.next().and_then(|s| s.chars().next())) else { continue };
+            t.hanja.entry(r).or_default().push(c);
+            let back = t.hangul.entry(c).or_default();
+            if !back.contains(&r) {
+                back.push(r);
             }
-            hanja.insert(r, v);
+            if let Some(m) = f.next().filter(|m| !m.is_empty()) {
+                t.meaning.entry(c).or_insert(m);
+            }
         }
-        Tables { hanja, hangul }
+        t
     })
+}
+
+struct Words {
+    hanja: HashMap<&'static str, Vec<&'static str>>,
+    hangul: HashMap<&'static str, &'static str>,
+}
+
+fn words() -> &'static Words {
+    static T: OnceLock<Words> = OnceLock::new();
+    T.get_or_init(|| {
+        let mut text = String::new();
+        let _ = flate2::read::GzDecoder::new(WORDS).read_to_string(&mut text);
+        let text: &'static str = Box::leak(text.into_boxed_str());
+        let mut t = Words { hanja: HashMap::new(), hangul: HashMap::new() };
+        for line in text.lines() {
+            let Some((w, all)) = line.split_once('\t') else { continue };
+            // The spellings run together, each as long as the word.
+            let n = w.chars().count();
+            let idx: Vec<usize> = all.char_indices().map(|(i, _)| i).chain([all.len()]).collect();
+            let v: Vec<&'static str> = (0..idx.len() / n).map(|k| &all[idx[k * n]..idx[(k + 1) * n]]).collect();
+            for h in &v {
+                t.hangul.entry(h).or_insert(w);
+            }
+            t.hanja.insert(w, v);
+        }
+        t
+    })
+}
+
+/// Starts reading the word table, so the first 한자 key press is quick.
+pub fn warm_up() {
+    std::thread::spawn(|| {
+        letters();
+        words();
+    });
 }
 
 /// What `c` can turn into: Han characters for a Hangul syllable (commonest
 /// first), or the Hangul reading(s) of a Han character.
 pub fn candidates(c: char) -> &'static [char] {
-    let t = tables();
+    let t = letters();
     t.hanja.get(&c).or_else(|| t.hangul.get(&c)).map(Vec::as_slice).unwrap_or(&[])
 }
 
-/// What a Han character means, as 훈음 ("배울 학"), when the table has it.
-pub fn meaning(_c: char) -> Option<&'static str> {
-    None
+/// What a word of two letters or more can turn into: its Han spellings, or
+/// for a Han word its Hangul.
+pub fn word_candidates(w: &str) -> Vec<&'static str> {
+    let t = words();
+    if let Some(v) = t.hanja.get(w) {
+        return v.clone();
+    }
+    t.hangul.get(w).map(|h| vec![*h]).unwrap_or_default()
 }
 
-/// The Hangul reading of a Han character, for showing beside it.
+/// What a Han character means, as 훈음 ("배울 학").
+pub fn meaning(c: char) -> Option<&'static str> {
+    letters().meaning.get(&c).copied()
+}
+
+/// What a candidate (a letter or a word) means: its letters' 훈음 in turn.
+pub fn gloss(s: &str) -> String {
+    let parts: Vec<&str> = s.chars().filter_map(meaning).map(|m| m.split(',').next().unwrap_or(m).trim()).collect();
+    parts.join(" · ")
+}
+
+/// Whether `c` reads some way (is a Han character the table knows).
 pub fn reading(c: char) -> Option<char> {
-    tables().hangul.get(&c).and_then(|v| v.first().copied())
+    letters().hangul.get(&c).and_then(|v| v.first().copied())
 }
 
 #[cfg(test)]
@@ -54,8 +108,18 @@ mod tests {
     #[test]
     fn both_ways() {
         let h = super::candidates('학');
-        assert!(h.contains(&'學'));
+        assert_eq!(h[0], '學');
         assert_eq!(super::candidates('學'), &['학']);
         assert!(super::candidates('a').is_empty());
+        assert_eq!(super::meaning('學'), Some("배울 학"));
+    }
+
+    #[test]
+    fn words_both_ways() {
+        let w = super::word_candidates("대학");
+        assert_eq!(w[0], "大學");
+        assert_eq!(super::word_candidates("大學"), vec!["대학"]);
+        assert!(super::word_candidates("학교").contains(&"學校"));
+        assert_eq!(super::gloss("大學"), "클 대 · 배울 학");
     }
 }

@@ -43,7 +43,13 @@ PC에 없는 글꼴은 비슷한 글꼴로 대신합니다. 함초롬바탕·한
 
 ### 한자 변환
 
-글자 뒤에서 한자 키나 F9(또는 툴바의 "한자")를 누르면 그 음의 한자 목록이 뜨고, 숫자 1–9나 클릭으로 바꿉니다. 한자 뒤에서 누르면 한글로 돌아갑니다. 한 글자씩 바꿉니다. 자료는 유니코드 문자 데이터베이스(Unihan)의 kHangul 읽기에서 만든 `src/hanja.txt`입니다(© Unicode, Inc., [Unicode License](https://www.unicode.org/terms_of_use.html)). 다시 만들려면 `python scripts/make_hanja.py Unihan.zip`.
+한자 키나 F9(또는 툴바의 "한자")를 누르면 한자 창이 뜨고, 후보마다 뜻(훈음)이 함께 나옵니다. 숫자 1–9, 클릭, ↑↓와 Enter로 고르고 ←→로 쪽을 넘깁니다.
+
+- 커서 바로 앞이 사전에 있는 낱말이면 낱말째 바꿉니다(대학 → 大學). "한 글자씩"(Space)을 누르면 글자마다 바꿉니다.
+- 글자를 끌어서 고르고 누르면, 고른 것이 낱말이면 통째로, 아니면 앞 글자부터 하나씩 바꿉니다.
+- 한자에서 누르면 한글로 돌아갑니다.
+
+자료는 libhangul의 한자 사전(BSD-3-Clause)과 Unicode의 Unihan에서 만든 `src/hanja.txt`, `src/hanja_words.txt.gz`입니다. 라이선스: [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md). 다시 만들려면 `python scripts/make_hanja.py Unihan.zip hanja.txt`.
 
 ## 배포용 묶음 만들기
 
@@ -67,4 +73,4 @@ ttukttak-doc --convert <원본> <새 파일>         새 파일의 확장자 형
 
 ## 라이선스
 
-GPL-3.0-or-later. hwp(OLE) 읽기는 cfb(MIT), 압축은 zip·flate2(MIT/Apache-2.0), XML은 quick-xml(MIT), 글자 모양 다듬기는 rustybuzz(MIT), 그리기는 tiny-skia(BSD-3-Clause)를 씁니다.
+GPL-3.0-or-later. hwp(OLE) 읽기는 cfb(MIT), 압축은 zip·flate2(MIT/Apache-2.0), XML은 quick-xml(MIT), 글자 모양 다듬기는 rustybuzz(MIT), 그리기는 tiny-skia(BSD-3-Clause)를 씁니다. 함께 들어 있는 자료(한자 사전)의 라이선스는 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)에 있습니다.

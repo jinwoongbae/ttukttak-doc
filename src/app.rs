@@ -80,7 +80,7 @@ pub struct App {
     session: u64,
     last_autosave: Instant,
     /// 한자 변환 list: the letter's place and what it can become.
-    hanja_pick: Option<(Pos, &'static [char], usize)>,
+    hanja_pick: Option<crate::editor::HanjaJob>,
     /// The highlighted line in the 한자 list.
     hanja_sel: usize,
     /// Recovery copies left by a run that did not end cleanly, to offer back.
@@ -159,6 +159,7 @@ impl App {
             },
             None => Document::blank(),
         };
+        crate::hanja::warm_up();
         // Ctrl+=/- zoom the page, not the whole interface.
         cc.egui_ctx.options_mut(|o| o.zoom_with_keyboard = false);
         let mut app = App {
@@ -506,17 +507,17 @@ impl App {
 
     fn open_hanja(&mut self) {
         match self.ed.hanja_target() {
-            Some((at, list, end)) => self.pick_hanja(at, list, end),
+            Some(job) => self.pick_hanja(job),
             None => self.status = "한자로 바꿀 글자를 고르거나 그 뒤에 커서를 두고 한자 키나 F9를 누르세요".into(),
         }
     }
 
     /// Shows the list for the letter at `at`, which is selected meanwhile so
     /// it is plain which one is being changed.
-    fn pick_hanja(&mut self, at: Pos, list: &'static [char], end: usize) {
-        self.ed.set_caret(at.clone(), false);
-        self.ed.set_caret(Pos { path: at.path.clone(), off: at.off + 1 }, true);
-        self.hanja_pick = Some((at, list, end));
+    fn pick_hanja(&mut self, job: crate::editor::HanjaJob) {
+        self.ed.set_caret(job.at.clone(), false);
+        self.ed.set_caret(Pos { path: job.at.path.clone(), off: job.at.off + job.len }, true);
+        self.hanja_pick = Some(job);
         self.hanja_sel = 0;
         self.status.clear();
     }
@@ -525,12 +526,15 @@ impl App {
     /// in, ↑↓ and Enter too; ←→ turn pages; Space keeps the letter as it is.
     fn hanja_window(&mut self, ctx: &egui::Context) {
         const PER: usize = 9;
-        let Some((at, list, end)) = self.hanja_pick.clone() else { return };
-        let Some(letter) = self.ed.doc.para(&at.path).and_then(|p| p.plain_text().chars().nth(at.off)) else {
+        let Some(job) = self.hanja_pick.clone() else { return };
+        let (at, list, end) = (&job.at, &job.list, job.end);
+        let Some(from) = self.ed.doc.para(&at.path).map(|p| p.plain_text().chars().skip(at.off).take(job.len).collect::<String>()).filter(|w| !w.is_empty()) else {
             self.hanja_pick = None;
             return;
         };
-        let more = self.ed.hanja_next(&at.path, at.off + 1, end).is_some();
+        // Skipping a word goes letter by letter instead; skipping a letter, on to the next.
+        let more = job.word || self.ed.hanja_next(&at.path, at.off + 1, end).is_some();
+        let to_hangul = from.chars().any(|c| crate::hanja::reading(c).is_some());
         let pages = list.len().div_ceil(PER);
         let mut sel = self.hanja_sel.min(list.len() - 1);
         let mut chosen = None;
@@ -551,13 +555,13 @@ impl App {
                 sel = (sel / PER).saturating_sub(1) * PER;
             }
             if i.key_pressed(Key::Enter) {
-                chosen = Some(list[sel]);
+                chosen = Some(list[sel].clone());
             }
             let keys = [Key::Num1, Key::Num2, Key::Num3, Key::Num4, Key::Num5, Key::Num6, Key::Num7, Key::Num8, Key::Num9];
             for (n, k) in keys.iter().enumerate() {
                 let idx = sel / PER * PER + n;
                 if i.key_pressed(*k) && idx < list.len() {
-                    chosen = Some(list[idx]);
+                    chosen = Some(list[idx].clone());
                 }
             }
         });
@@ -565,15 +569,16 @@ impl App {
         // Below the letter being changed, kept inside the window.
         let below = self.caret_screen().map(|r| r.left_bottom() + Vec2::new(-12.0, 6.0)).unwrap_or(Pos2::new(200.0, 200.0));
         let screen = ctx.content_rect();
-        let size = Vec2::new(216.0, 64.0 + PER as f32 * 34.0);
+        let wide = job.word || list.iter().any(|c| !crate::hanja::gloss(c).is_empty() && crate::hanja::gloss(c).chars().count() > 8);
+        let size = Vec2::new(if wide { 300.0 } else { 216.0 }, 64.0 + PER as f32 * 34.0);
         let pos = Pos2::new(below.x.min(screen.right() - size.x - 8.0).max(8.0), if below.y + size.y > screen.bottom() - 8.0 { below.y - size.y - 30.0 } else { below.y });
         let area = egui::Area::new(egui::Id::new("hanja")).order(egui::Order::Foreground).fixed_pos(pos).show(ctx, |ui| {
             egui::Frame::new().fill(theme::PANEL).stroke(Stroke::new(1.0, theme::BORDER)).corner_radius(10).inner_margin(egui::Margin::same(8)).shadow(egui::epaint::Shadow { offset: [0, 4], blur: 16, spread: 0, color: Color32::from_black_alpha(90) }).show(ui, |ui| {
                 ui.set_width(size.x - 16.0);
                 ui.spacing_mut().item_spacing.y = 2.0;
                 ui.horizontal(|ui| {
-                    ui.label(egui::RichText::new(letter.to_string()).size(18.0).strong().color(theme::TEXT));
-                    ui.label(egui::RichText::new(if crate::hanja::reading(letter).is_some() { "한글로" } else { "한자로" }).color(theme::TEXT_DIM));
+                    ui.label(egui::RichText::new(&from).size(18.0).strong().color(theme::TEXT));
+                    ui.label(egui::RichText::new(if to_hangul { "한글로" } else { "한자로" }).color(theme::TEXT_DIM));
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if ui.add(egui::Button::new(egui::RichText::new("✕").color(theme::TEXT_DIM)).frame(false)).on_hover_text("닫기 (Esc)").clicked() {
                             close = true;
@@ -582,13 +587,13 @@ impl App {
                 });
                 ui.separator();
                 for (n, idx) in (page * PER..((page + 1) * PER).min(list.len())).enumerate() {
-                    let c = list[idx];
+                    let c = &list[idx];
                     let (r, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 32.0), Sense::click());
                     if resp.hovered() {
                         sel = idx;
                     }
                     if resp.clicked() {
-                        chosen = Some(c);
+                        chosen = Some(c.clone());
                     }
                     let p = ui.painter();
                     if idx == sel {
@@ -596,9 +601,22 @@ impl App {
                     }
                     let fg = if idx == sel { Color32::WHITE } else { theme::TEXT };
                     p.text(r.left_center() + Vec2::new(12.0, 0.0), egui::Align2::CENTER_CENTER, (n + 1).to_string(), egui::FontId::proportional(12.0), if idx == sel { fg } else { theme::TEXT_DIM });
-                    p.text(r.left_center() + Vec2::new(40.0, 0.0), egui::Align2::CENTER_CENTER, c.to_string(), egui::FontId::proportional(22.0), fg);
-                    let gloss = crate::hanja::meaning(c).unwrap_or_default();
-                    p.text(r.left_center() + Vec2::new(62.0, 0.0), egui::Align2::LEFT_CENTER, gloss, egui::FontId::proportional(13.0), if idx == sel { fg } else { theme::TEXT_DIM });
+                    let big = p.text(r.left_center() + Vec2::new(28.0, 0.0), egui::Align2::LEFT_CENTER, c, egui::FontId::proportional(22.0), fg);
+                    let gloss = crate::hanja::gloss(c);
+                    let room = r.right() - big.right() - 12.0;
+                    let font = egui::FontId::proportional(13.0);
+                    let galley = ui.fonts_mut(|f| f.layout(gloss, font, if idx == sel { fg } else { theme::TEXT_DIM }, f32::INFINITY));
+                    let shown = if galley.size().x > room {
+                        // Too long: cut, with "…".
+                        let mut g = crate::hanja::gloss(c);
+                        while !g.is_empty() && ui.fonts_mut(|f| f.layout_no_wrap(format!("{g}…"), egui::FontId::proportional(13.0), Color32::WHITE).size().x) > room {
+                            g.pop();
+                        }
+                        ui.fonts_mut(|f| f.layout_no_wrap(format!("{g}…"), egui::FontId::proportional(13.0), if idx == sel { fg } else { theme::TEXT_DIM }))
+                    } else {
+                        galley
+                    };
+                    ui.painter().galley(Pos2::new(big.right() + 10.0, r.center().y - shown.size().y / 2.0), shown, fg);
                 }
                 ui.separator();
                 ui.horizontal(|ui| {
@@ -613,8 +631,14 @@ impl App {
                         }
                     }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        let tip = if more { "이 글자는 그대로 두고 다음 글자로 (Space)" } else { "그대로 두기 (Space)" };
-                        if ui.add(egui::Button::new(egui::RichText::new(if more { "건너뛰기" } else { "그대로" }).size(12.0))).on_hover_text(tip).clicked() {
+                        let (label, tip) = if job.word {
+                            ("한 글자씩", "낱말 대신 한 글자씩 바꾸기 (Space)")
+                        } else if more {
+                            ("건너뛰기", "이 글자는 그대로 두고 다음 글자로 (Space)")
+                        } else {
+                            ("그대로", "그대로 두기 (Space)")
+                        };
+                        if ui.add(egui::Button::new(egui::RichText::new(label).size(12.0))).on_hover_text(tip).clicked() {
                             skip = true;
                         }
                     });
@@ -626,13 +650,15 @@ impl App {
             close = true;
         }
         if chosen.is_some() || skip {
-            if let Some(c) = chosen {
-                self.ed.replace_letter(&at, c);
+            let mut next_from = at.off + if job.word && chosen.is_none() { 0 } else { 1 };
+            if let Some(c) = &chosen {
+                self.ed.replace_text(at, job.len, c);
                 self.after_edit();
+                next_from = at.off + c.chars().count();
             }
             // Selected letters go one after another.
-            match self.ed.hanja_next(&at.path, at.off + 1, end) {
-                Some((next, l)) => self.pick_hanja(next, l, end),
+            match self.ed.hanja_next(&at.path, next_from, end) {
+                Some(next) => self.pick_hanja(next),
                 None => {
                     self.ed.set_caret(Pos { path: at.path.clone(), off: end }, false);
                     close = true;

@@ -5,6 +5,18 @@
 use super::*;
 
 /// Room the list mark takes: the text hangs this far in from it.
+/// One step of 한자 변환: `len` letters at `at` and what they can become;
+/// the stretch being changed ends at `end`.
+#[derive(Clone, Debug)]
+pub struct HanjaJob {
+    pub at: Pos,
+    pub len: usize,
+    pub list: Vec<String>,
+    pub end: usize,
+    /// A whole word (else one letter).
+    pub word: bool,
+}
+
 pub const LIST_HANG: f32 = 18.0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -483,37 +495,58 @@ impl Editor {
 }
 
 impl Editor {
-    /// Where 한자 변환 works: the selected letters (in one paragraph), or the
-    /// letter before the caret. The first letter in it that can change, what
-    /// it can become, and where the stretch ends.
-    pub fn hanja_target(&mut self) -> Option<(Pos, &'static [char], usize)> {
-        let (path, from, to) = match self.selection() {
-            Some((a, b)) if a.path == b.path => (a.path, a.off, b.off),
-            Some(_) => return None,
-            None => (self.caret.path.clone(), self.caret.off.checked_sub(1)?, self.caret.off),
-        };
-        let (at, list) = self.hanja_next(&path, from, to)?;
-        Some((at, list, to))
+    /// Where 한자 변환 works, and the first thing to change there:
+    /// - selected letters (in one paragraph): the whole of them as a word, if
+    ///   the dictionary has it, or else letter by letter;
+    /// - nothing selected: the longest word just before the caret, or else
+    ///   the letter before it.
+    pub fn hanja_target(&mut self) -> Option<HanjaJob> {
+        if let Some((a, b)) = self.selection() {
+            if a.path != b.path {
+                return None;
+            }
+            let text: Vec<char> = self.doc.para(&a.path)?.plain_text().chars().collect();
+            let word: String = text.get(a.off..b.off)?.iter().collect();
+            if b.off - a.off >= 2 {
+                let list = crate::hanja::word_candidates(&word);
+                if !list.is_empty() {
+                    return Some(HanjaJob { at: a.clone(), len: b.off - a.off, list: list.into_iter().map(String::from).collect(), end: b.off, word: true });
+                }
+            }
+            return self.hanja_next(&a.path, a.off, b.off);
+        }
+        let path = self.caret.path.clone();
+        let off = self.caret.off;
+        let text: Vec<char> = self.doc.para(&path)?.plain_text().chars().collect();
+        for n in (2..=off.min(6)).rev() {
+            let word: String = text[off - n..off].iter().collect();
+            let list = crate::hanja::word_candidates(&word);
+            if !list.is_empty() {
+                return Some(HanjaJob { at: Pos { path, off: off - n }, len: n, list: list.into_iter().map(String::from).collect(), end: off, word: true });
+            }
+        }
+        self.hanja_next(&path, off.checked_sub(1)?, off)
     }
 
     /// The first letter in `from..to` of the paragraph that has 한자 (or a reading).
-    pub fn hanja_next(&self, path: &ParaPath, from: usize, to: usize) -> Option<(Pos, &'static [char])> {
+    pub fn hanja_next(&self, path: &ParaPath, from: usize, to: usize) -> Option<HanjaJob> {
         let text = self.doc.para(path)?.plain_text();
         text.chars().enumerate().skip(from).take(to.saturating_sub(from)).find_map(|(i, c)| {
             let list = crate::hanja::candidates(c);
-            (!list.is_empty()).then(|| (Pos { path: path.clone(), off: i }, list))
+            (!list.is_empty()).then(|| HanjaJob { at: Pos { path: path.clone(), off: i }, len: 1, list: list.iter().map(|c| c.to_string()).collect(), end: to, word: false })
         })
     }
 
-    /// Puts `c` in place of the letter at `at`, keeping its look; the caret goes after it.
-    pub fn replace_letter(&mut self, at: &Pos, c: char) {
+    /// Puts `s` in place of the `len` letters at `at`, keeping their look;
+    /// the caret goes after it.
+    pub fn replace_text(&mut self, at: &Pos, len: usize, s: &str) {
         self.begin(false);
         let Some(p) = self.doc.para_mut(&at.path) else { return };
         let cs = p.style_at(at.off + 1).unwrap_or(0);
-        p.delete(at.off, at.off + 1);
-        p.insert_text(at.off, &c.to_string(), cs);
+        p.delete(at.off, at.off + len);
+        p.insert_text(at.off, s, cs);
         self.anchor = None;
-        self.caret = Pos { path: at.path.clone(), off: at.off + 1 };
+        self.caret = Pos { path: at.path.clone(), off: at.off + s.chars().count() };
         self.changed();
     }
 }

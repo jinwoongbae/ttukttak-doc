@@ -1416,16 +1416,30 @@ mod tests {
 
     #[test]
     fn hanja_turns_the_letter_before_the_caret() {
-        let mut e = ed("대학");
-        let (at, list, _) = e.hanja_target().unwrap();
-        assert_eq!(at.off, 1);
-        assert!(list.contains(&'學'));
-        e.replace_letter(&at, '學');
-        assert_eq!(text(&e), "대學\n");
-        let (at, list, _) = e.hanja_target().unwrap();
-        assert_eq!(list, &['학']);
-        e.replace_letter(&at, list[0]);
-        assert_eq!(text(&e), "대학\n");
+        let mut e = ed("우리 학");
+        let j = e.hanja_target().unwrap();
+        assert_eq!((j.at.off, j.len, j.word), (3, 1, false));
+        assert_eq!(j.list[0], "學");
+        e.replace_text(&j.at, 1, "學");
+        assert_eq!(text(&e), "우리 學\n");
+        let j = e.hanja_target().unwrap();
+        assert_eq!(j.list, vec!["학"]);
+        e.replace_text(&j.at, 1, &j.list[0]);
+        assert_eq!(text(&e), "우리 학\n");
+    }
+
+    #[test]
+    fn hanja_takes_the_word_before_the_caret() {
+        let mut e = ed("우리 대학");
+        let j = e.hanja_target().unwrap();
+        assert_eq!((j.at.off, j.len, j.word), (3, 2, true));
+        assert_eq!(j.list[0], "大學");
+        e.replace_text(&j.at, j.len, "大學");
+        assert_eq!(text(&e), "우리 大學\n");
+        assert_eq!(e.caret.off, 5);
+        // And back.
+        let j = e.hanja_target().unwrap();
+        assert_eq!(j.list, vec!["대학"]);
     }
 
     #[test]
@@ -1434,15 +1448,19 @@ mod tests {
         let p = e.caret.path.clone();
         e.set_caret(Pos { path: p.clone(), off: 2 }, false);
         e.set_caret(Pos { path: p.clone(), off: 5 }, true);
-        // The space is passed over: 대 first, then 학.
-        let (at, _, end) = e.hanja_target().unwrap();
-        assert_eq!((at.off, end), (3, 5));
-        e.replace_letter(&at, '大');
-        let (at, _) = e.hanja_next(&p, at.off + 1, end).unwrap();
-        assert_eq!(at.off, 4);
-        e.replace_letter(&at, '學');
+        // " 대학" is no word: letter by letter, passing over the space.
+        let j = e.hanja_target().unwrap();
+        assert_eq!((j.at.off, j.end, j.word), (3, 5, false));
+        e.replace_text(&j.at, 1, "大");
+        let j = e.hanja_next(&p, j.at.off + 1, j.end).unwrap();
+        assert_eq!(j.at.off, 4);
+        e.replace_text(&j.at, 1, "學");
         assert_eq!(text(&e), "우리 大學\n");
-        assert!(e.hanja_next(&p, 5, end).is_none());
+        assert!(e.hanja_next(&p, 5, 5).is_none());
+        // Selecting just the word offers it whole.
+        e.set_caret(Pos { path: p.clone(), off: 3 }, false);
+        e.set_caret(Pos { path: p.clone(), off: 5 }, true);
+        assert!(e.hanja_target().unwrap().word);
     }
 
     #[test]

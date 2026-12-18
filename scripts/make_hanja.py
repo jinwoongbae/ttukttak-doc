@@ -1,41 +1,80 @@
-"""Makes src/hanja.txt, the table behind 한자 변환 (F9), from the Unicode
-Character Database's Unihan.zip (https://www.unicode.org/Public/UCD/latest/ucd/Unihan.zip):
-the kHangul reading of each Han character.
+"""Makes the tables behind 한자 변환 (한자 키, F9):
 
-Each line is a Hangul syllable, a tab, and the Han characters read that way:
-first the 1,800 basic characters taught in school (source E), then the
-other KS X 1001 ones (source 0). Others are left out: most Korean fonts
-have no shape for them.
+  src/hanja.txt          one line per letter: Hangul reading, Han character,
+                         meaning (훈음, e.g. "배울 학"), commonest first
+  src/hanja_words.txt.gz one line per word: Hangul, then its Han spellings
+                         run together (each as long as the word)
 
-    python scripts/make_hanja.py path/to/Unihan.zip
+from two sources:
+
+  Unihan.zip  the Unicode Character Database
+              (https://www.unicode.org/Public/UCD/latest/ucd/Unihan.zip):
+              which characters are in KS X 1001 and so in Korean fonts
+              (kHangul sources E and 0), and their readings.
+  hanja.txt   libhangul's dictionary
+              (https://raw.githubusercontent.com/libhangul/libhangul/main/data/hanja/hanja.txt,
+              BSD-3-Clause, see THIRD_PARTY_NOTICES.md): meanings, the order
+              of candidates, and words.
+
+    python scripts/make_hanja.py path/to/Unihan.zip path/to/hanja.txt
 """
+import gzip
 import sys
 import zipfile
+from collections import defaultdict
 from pathlib import Path
 
-z = zipfile.ZipFile(sys.argv[1])
-text = z.read("Unihan_Readings.txt").decode("utf-8")
-header = [l for l in text.splitlines()[:10] if l.startswith("#")]
-by = {}
+unihan, libhangul = sys.argv[1], sys.argv[2]
+src = Path(__file__).resolve().parent.parent / "src"
+
+# Characters Korean fonts have, with their readings (Unihan).
+readings = defaultdict(list)  # reading -> [(rank, char)]
+known = set()
+text = zipfile.ZipFile(unihan).read("Unihan_Readings.txt").decode("utf-8")
 for line in text.splitlines():
     if "\tkHangul\t" not in line:
         continue
     code, _, value = line.split("\t")
     ch = chr(int(code[2:], 16))
     for v in value.split():
-        reading, _, src = v.partition(":")
-        rank = 0 if "E" in src else 1 if "0" in src else 2
-        if rank == 2:
-            # Outside KS X 1001: most Korean fonts have no shape for these.
-            continue
-        by.setdefault(reading, []).append((rank, ord(ch), ch))
-out = Path(__file__).resolve().parent.parent / "src" / "hanja.txt"
-with open(out, "w", encoding="utf-8", newline="\n") as f:
-    f.write("# Made by scripts/make_hanja.py from Unihan_Readings.txt (kHangul).\n")
-    for l in header:
-        if any(w in l for w in ("Unicode Version", "©", "terms of use")):
-            f.write(l + "\n")
-    for reading in sorted(by):
-        chars = "".join(c for _, _, c in sorted(set(by[reading])))
-        f.write(f"{reading}\t{chars}\n")
-print(f"wrote {out} ({len(by)} readings)")
+        reading, _, source = v.partition(":")
+        if "E" in source or "0" in source:
+            readings[reading].append((0 if "E" in source else 1, ch))
+            known.add(ch)
+
+is_hangul = lambda c: "가" <= c <= "힣"
+singles = defaultdict(list)  # reading -> [(char, meaning)] in libhangul's order
+words = defaultdict(list)  # hangul word -> [hanja word]
+for line in open(libhangul, encoding="utf-8"):
+    line = line.rstrip("\n")
+    if not line or line.startswith("#"):
+        continue
+    parts = line.split(":")
+    if len(parts) < 2:
+        continue
+    hangul, hanja, meaning = parts[0], parts[1], parts[2] if len(parts) > 2 else ""
+    if len(hangul) == 1 and len(hanja) == 1:
+        if hanja in known and is_hangul(hangul) and hanja not in [c for c, _ in singles[hangul]]:
+            singles[hangul].append((hanja, meaning.strip()))
+    elif len(hangul) == len(hanja) > 1 and all(map(is_hangul, hangul)) and all(c in known for c in hanja):
+        if hanja not in words[hangul]:
+            words[hangul].append(hanja)
+
+# Characters Unihan reads a way libhangul does not list go last.
+for reading, chars in readings.items():
+    have = {c for c, _ in singles[reading]}
+    for _, c in sorted(chars):
+        if c not in have:
+            singles[reading].append((c, ""))
+
+with open(src / "hanja.txt", "w", encoding="utf-8", newline="\n") as f:
+    f.write("# Made by scripts/make_hanja.py from Unicode Unihan (kHangul) and libhangul's hanja.txt.\n")
+    f.write("# See THIRD_PARTY_NOTICES.md.\n")
+    for reading in sorted(singles):
+        for c, meaning in singles[reading]:
+            f.write(f"{reading}\t{c}\t{meaning}\n")
+
+body = "".join(f"{w}\t{''.join(v)}\n" for w, v in sorted(words.items()))
+with open(src / "hanja_words.txt.gz", "wb") as f:
+    f.write(gzip.compress(body.encode("utf-8"), 9, mtime=0))
+print(f"{sum(map(len, singles.values()))} letters, {len(words)} words")
