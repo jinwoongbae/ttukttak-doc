@@ -89,15 +89,13 @@ pub struct App {
     session: u64,
     last_autosave: Instant,
     /// 한자 변환 list: the letter's place and what it can become.
-    hanja_pick: Option<crate::features::hanja::model::HanjaJob>,
+    hanja: crate::features::hanja::ui::Picker,
     /// The 번역 window, while open.
     translate: crate::features::translate::ui::Translate,
     /// The toolbar wraps onto more rows (else one row scrolls sideways),
     /// and whether the one row is wider than the window.
     toolbar_wrap: bool,
     toolbar_overflow: bool,
-    /// The highlighted line in the 한자 list.
-    hanja_sel: usize,
     /// Recovery copies left by a run that did not end cleanly, to offer back.
     recover: Vec<(PathBuf, Option<PathBuf>)>,
     dragging: bool,
@@ -135,8 +133,7 @@ pub struct App {
     pub script: Option<String>,
     frames: u32,
     /// The find bar: shown, query, replacement.
-    find: Option<(String, String)>,
-    focus_find: bool,
+    find: Option<crate::features::find_replace::ui::FindBar>,
     new_table: (usize, usize),
     /// The document had the keyboard; toolbar clicks give it back.
     doc_focus: bool,
@@ -156,6 +153,41 @@ impl Drop for App {
 }
 
 impl App {
+    fn find_bar(&mut self, ui: &mut egui::Ui) {
+        let esc_ok = !self.picker.is_open() && !self.confirm_close;
+        let Some(bar) = &mut self.find else { return };
+        let done = bar.show(ui, &mut self.ed, esc_ok);
+        if let Some(st) = done.status {
+            self.status = st;
+        }
+        if done.scroll {
+            self.scroll_to_caret = true;
+        }
+        if done.closed {
+            self.find = None;
+            ui.memory_mut(|m| m.request_focus(egui::Id::new("document")));
+        }
+    }
+
+    fn open_hanja(&mut self) {
+        if self.hanja.open(&mut self.ed) {
+            self.status.clear();
+        } else {
+            self.status = "한자로 바꿀 글자를 고르거나 그 뒤에 커서를 두고 한자 키나 F9를 누르세요".into();
+        }
+    }
+
+    fn hanja_window(&mut self, ctx: &egui::Context) {
+        let caret = self.caret_screen();
+        let done = self.hanja.show(ctx, &mut self.ed, caret);
+        if done.edited {
+            self.after_edit();
+        }
+        if done.closed {
+            self.want_focus = true;
+        }
+    }
+
     pub fn new(cc: &eframe::CreationContext, path: Option<PathBuf>) -> App {
         let fonts = FontDb::system();
         theme::apply(&cc.egui_ctx, &fonts);
@@ -198,8 +230,7 @@ impl App {
             painter: None,
             recent_files: cc.storage.and_then(|st| st.get_string("recent_files")).map(|v| v.split('\u{1f}').filter(|x| !x.is_empty()).map(PathBuf::from).collect()).unwrap_or_default(),
             hf_dlg: None,
-            hanja_pick: None,
-            hanja_sel: 0,
+            hanja: Default::default(),
             toolbar_wrap: cc.storage.and_then(|st| st.get_string("toolbar_wrap")).is_some_and(|v| v == "1"),
             toolbar_overflow: false,
             translate: crate::features::translate::ui::Translate::load(cc.storage),
@@ -230,7 +261,6 @@ impl App {
             script: None,
             frames: 0,
             find: None,
-            focus_find: false,
             new_table: (3, 3),
             doc_focus: false,
             tabs: vec![None],
@@ -469,198 +499,6 @@ impl App {
             self.status.clear();
         } else {
             self.status = "한/영 고침: 고칠 글자를 고르거나 그 뒤에 커서를 두고 F8을 누르세요".into();
-        }
-    }
-
-    fn open_hanja(&mut self) {
-        match crate::features::hanja::model::target(&mut self.ed) {
-            Some(job) => self.pick_hanja(job),
-            None => self.status = "한자로 바꿀 글자를 고르거나 그 뒤에 커서를 두고 한자 키나 F9를 누르세요".into(),
-        }
-    }
-
-    /// Shows the list for the letter at `at`, which is selected meanwhile so
-    /// it is plain which one is being changed.
-    fn pick_hanja(&mut self, job: crate::features::hanja::model::HanjaJob) {
-        self.ed.set_caret(job.at.clone(), false);
-        self.ed.set_caret(Pos { path: job.at.path.clone(), off: job.at.off + job.len }, true);
-        self.hanja_pick = Some(job);
-        self.hanja_sel = 0;
-        self.status.clear();
-    }
-
-    /// The 한자 list by the caret, nine to a page: 1–9 or a click puts one
-    /// in, ↑↓ and Enter too; ←→ turn pages; Space keeps the letter as it is.
-    fn hanja_window(&mut self, ctx: &egui::Context) {
-        const PER: usize = 9;
-        let Some(job) = self.hanja_pick.clone() else { return };
-        let (at, list, end) = (&job.at, &job.list, job.end);
-        let Some(from) = self.ed.doc.para(&at.path).map(|p| p.plain_text().chars().skip(at.off).take(job.len).collect::<String>()).filter(|w| !w.is_empty()) else {
-            self.hanja_pick = None;
-            return;
-        };
-        // Skipping a word goes letter by letter instead; skipping a letter, on to the next.
-        let more = !job.english && (job.word || crate::features::hanja::model::next(&self.ed, &at.path, at.off + 1, end).is_some());
-        let to_hangul = from.chars().any(|c| crate::features::hanja::lib::reading(c).is_some());
-        let pages = list.len().div_ceil(PER);
-        let mut sel = self.hanja_sel.min(list.len() - 1);
-        let mut chosen = None;
-        let (mut close, mut skip) = (false, false);
-        ctx.input(|i| {
-            close = i.key_pressed(Key::Escape);
-            skip = i.key_pressed(Key::Space);
-            if i.key_pressed(Key::ArrowDown) {
-                sel = (sel + 1).min(list.len() - 1);
-            }
-            if i.key_pressed(Key::ArrowUp) {
-                sel = sel.saturating_sub(1);
-            }
-            if i.key_pressed(Key::ArrowRight) || i.key_pressed(Key::PageDown) {
-                sel = ((sel / PER + 1) * PER).min(list.len() - 1);
-            }
-            if i.key_pressed(Key::ArrowLeft) || i.key_pressed(Key::PageUp) {
-                sel = (sel / PER).saturating_sub(1) * PER;
-            }
-            if i.key_pressed(Key::Enter) {
-                chosen = Some(list[sel].clone());
-            }
-            let keys = [Key::Num1, Key::Num2, Key::Num3, Key::Num4, Key::Num5, Key::Num6, Key::Num7, Key::Num8, Key::Num9];
-            for (n, k) in keys.iter().enumerate() {
-                let idx = sel / PER * PER + n;
-                if i.key_pressed(*k) && idx < list.len() {
-                    chosen = Some(list[idx].clone());
-                }
-            }
-        });
-        let page = sel / PER;
-        // Below the letter being changed, kept inside the window.
-        let below = self.caret_screen().map(|r| r.left_bottom() + Vec2::new(-12.0, 6.0)).unwrap_or(Pos2::new(200.0, 200.0));
-        let screen = ctx.content_rect();
-        // English: the Korean word, with its 한자 beside it when it has one.
-        let gloss_of = |c: &str| if job.english { crate::features::hanja::lib::word_candidates(c).first().map(|h| h.to_string()).unwrap_or_default() } else { crate::features::hanja::lib::gloss(c) };
-        let wide = job.word || list.iter().any(|c| !crate::features::hanja::lib::gloss(c).is_empty() && crate::features::hanja::lib::gloss(c).chars().count() > 8);
-        let size = Vec2::new(if wide { 300.0 } else { 216.0 }, 64.0 + PER as f32 * 34.0);
-        let pos = Pos2::new(below.x.min(screen.right() - size.x - 8.0).max(8.0), if below.y + size.y > screen.bottom() - 8.0 { below.y - size.y - 30.0 } else { below.y });
-        let area = egui::Area::new(egui::Id::new("hanja")).order(egui::Order::Foreground).fixed_pos(pos).show(ctx, |ui| {
-            egui::Frame::new().fill(theme::PANEL).stroke(Stroke::new(1.0, theme::BORDER)).corner_radius(10).inner_margin(egui::Margin::same(8)).shadow(egui::epaint::Shadow { offset: [0, 4], blur: 16, spread: 0, color: Color32::from_black_alpha(90) }).show(ui, |ui| {
-                ui.set_width(size.x - 16.0);
-                ui.spacing_mut().item_spacing.y = 2.0;
-                ui.horizontal(|ui| {
-                    ui.label(egui::RichText::new(&from).size(18.0).strong().color(theme::TEXT));
-                    ui.label(egui::RichText::new(if job.english { "한국어로" } else if to_hangul { "한글로" } else { "한자로" }).color(theme::TEXT_DIM));
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui.add(egui::Button::new(egui::RichText::new("✕").color(theme::TEXT_DIM)).frame(false)).on_hover_text("닫기 (Esc)").clicked() {
-                            close = true;
-                        }
-                    });
-                });
-                ui.separator();
-                for (n, idx) in (page * PER..((page + 1) * PER).min(list.len())).enumerate() {
-                    let c = &list[idx];
-                    let (r, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 32.0), Sense::click());
-                    if resp.hovered() {
-                        sel = idx;
-                    }
-                    if resp.clicked() {
-                        chosen = Some(c.clone());
-                    }
-                    let p = ui.painter();
-                    if idx == sel {
-                        p.rect_filled(r, 6.0, theme::ACCENT_DIM);
-                    }
-                    let fg = if idx == sel { Color32::WHITE } else { theme::TEXT };
-                    p.text(r.left_center() + Vec2::new(12.0, 0.0), egui::Align2::CENTER_CENTER, (n + 1).to_string(), egui::FontId::proportional(12.0), if idx == sel { fg } else { theme::TEXT_DIM });
-                    let big = p.text(r.left_center() + Vec2::new(28.0, 0.0), egui::Align2::LEFT_CENTER, c, egui::FontId::proportional(22.0), fg);
-                    let gloss = gloss_of(c);
-                    let room = r.right() - big.right() - 12.0;
-                    let font = egui::FontId::proportional(13.0);
-                    let galley = ui.fonts_mut(|f| f.layout(gloss, font, if idx == sel { fg } else { theme::TEXT_DIM }, f32::INFINITY));
-                    let shown = if galley.size().x > room {
-                        // Too long: cut, with "…".
-                        let mut g = gloss_of(c);
-                        while !g.is_empty() && ui.fonts_mut(|f| f.layout_no_wrap(format!("{g}…"), egui::FontId::proportional(13.0), Color32::WHITE).size().x) > room {
-                            g.pop();
-                        }
-                        ui.fonts_mut(|f| f.layout_no_wrap(format!("{g}…"), egui::FontId::proportional(13.0), if idx == sel { fg } else { theme::TEXT_DIM }))
-                    } else {
-                        galley
-                    };
-                    ui.painter().galley(Pos2::new(big.right() + 10.0, r.center().y - shown.size().y / 2.0), shown, fg);
-                }
-                ui.separator();
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 2.0;
-                    if pages > 1 {
-                        if ui.add_enabled(page > 0, egui::Button::new("◀").frame(false)).on_hover_text("앞쪽 (←)").clicked() {
-                            sel = (page - 1) * PER;
-                        }
-                        ui.label(egui::RichText::new(format!("{}/{}", page + 1, pages)).size(12.0).color(theme::TEXT_DIM));
-                        if ui.add_enabled(page + 1 < pages, egui::Button::new("▶").frame(false)).on_hover_text("뒤쪽 (→)").clicked() {
-                            sel = (page + 1) * PER;
-                        }
-                    }
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        let (label, tip) = if job.english {
-                            ("그대로", "그대로 두기 (Space)")
-                        } else if job.word {
-                            ("한 글자씩", "낱말 대신 한 글자씩 바꾸기 (Space)")
-                        } else if more {
-                            ("건너뛰기", "이 글자는 그대로 두고 다음 글자로 (Space)")
-                        } else {
-                            ("그대로", "그대로 두기 (Space)")
-                        };
-                        if ui.add(egui::Button::new(egui::RichText::new(label).size(12.0))).on_hover_text(tip).clicked() {
-                            skip = true;
-                        }
-                    });
-                });
-            });
-        });
-        self.hanja_sel = sel;
-        if area.response.clicked_elsewhere() {
-            close = true;
-        }
-        if job.english && (chosen.is_some() || skip) {
-            // The Korean goes in; if it has 한자, those are offered next.
-            close = true;
-            if let Some(c) = &chosen {
-                self.ed.replace_text(at, job.len, c);
-                self.after_edit();
-                let n = c.chars().count();
-                let list: Vec<String> = crate::features::hanja::lib::word_candidates(c).into_iter().map(String::from).collect();
-                if !list.is_empty() {
-                    self.pick_hanja(crate::features::hanja::model::HanjaJob { at: at.clone(), len: n, list, end: at.off + n, word: true, english: false });
-                    close = false;
-                }
-            }
-            if close {
-                self.hanja_pick = None;
-                self.want_focus = true;
-            }
-            return;
-        }
-        if chosen.is_some() || skip {
-            let mut next_from = at.off + if job.word && chosen.is_none() { 0 } else { 1 };
-            if let Some(c) = &chosen {
-                self.ed.replace_text(at, job.len, c);
-                self.after_edit();
-                next_from = at.off + c.chars().count();
-            }
-            // Selected letters go one after another.
-            match crate::features::hanja::model::next(&self.ed, &at.path, next_from, end) {
-                Some(next) => self.pick_hanja(next),
-                None => {
-                    self.ed.set_caret(Pos { path: at.path.clone(), off: end }, false);
-                    close = true;
-                }
-            }
-        }
-        if close {
-            if self.ed.selection().is_some() && self.hanja_pick.is_some() {
-                self.ed.set_caret(Pos { path: at.path.clone(), off: end }, false);
-            }
-            self.hanja_pick = None;
-            self.want_focus = true;
         }
     }
 
@@ -1270,10 +1108,9 @@ impl App {
             Key::P if cmd => self.export_pdf(true),
             Key::F | Key::H if cmd => {
                 let sel = self.ed.selected_text();
-                let q = if sel.is_empty() || sel.contains('\n') { self.find.as_ref().map(|f| f.0.clone()).unwrap_or_default() } else { sel };
-                let r = self.find.as_ref().map(|f| f.1.clone()).unwrap_or_default();
-                self.find = Some((q, r));
-                self.focus_find = true;
+                let q = if sel.is_empty() || sel.contains('\n') { self.find.as_ref().map(|f| f.query.clone()).unwrap_or_default() } else { sel };
+                let r = self.find.as_ref().map(|f| f.with.clone()).unwrap_or_default();
+                self.find = Some(crate::features::find_replace::ui::FindBar { query: q, with: r, focus: true });
             }
             Key::O if cmd => self.open_dialog(),
             Key::F7 => self.open_page_setup(),
@@ -1612,9 +1449,11 @@ impl App {
     fn open_find(&mut self) {
         if self.find.is_none() {
             let sel = self.ed.selected_text();
-            self.find = Some((if sel.contains('\n') { String::new() } else { sel }, String::new()));
+            self.find = Some(crate::features::find_replace::ui::FindBar { query: if sel.contains('\n') { String::new() } else { sel }, ..Default::default() });
         }
-        self.focus_find = true;
+        if let Some(f) = &mut self.find {
+            f.focus = true;
+        }
     }
 
     fn char_group(&mut self, ui: &mut egui::Ui) {
@@ -1948,94 +1787,7 @@ impl App {
     fn page_window(&mut self, ctx: &egui::Context) {
         let Some(mut d) = self.page_dlg.take() else { return };
         let several = self.ed.doc.sections.len() > 1;
-        let mut done: Option<bool> = None;
-        egui::Modal::new(egui::Id::new("page-setup")).frame(egui::Frame::new().fill(theme::PANEL).stroke(Stroke::new(1.0, theme::BORDER)).corner_radius(12).inner_margin(20)).show(ctx, |ui| {
-            ui.set_width(520.0);
-            ui.label(egui::RichText::new("쪽 설정").heading().color(theme::TEXT));
-            ui.add_space(12.0);
-            ui.horizontal_top(|ui| {
-                ui.spacing_mut().item_spacing.x = 20.0;
-                page_preview(ui, &d);
-                ui.vertical(|ui| {
-                    ui.spacing_mut().item_spacing.y = 6.0;
-                    section_title(ui, "용지");
-                    ui.horizontal(|ui| {
-                        let name = d.paper_name();
-                        egui::ComboBox::from_id_salt("paper").width(150.0).selected_text(name.clone()).show_ui(ui, |ui| {
-                            for (n, w, h) in PAPERS {
-                                if ui.selectable_label(name == n, format!("{n}  ({} × {} mm)", trim_num(w), trim_num(h))).clicked() {
-                                    let land = d.w > d.h;
-                                    (d.w, d.h) = if land { (h, w) } else { (w, h) };
-                                }
-                            }
-                        });
-                        // 세로 / 가로 as a two-part switch.
-                        for (land, label) in [(false, "세로"), (true, "가로")] {
-                            let on = (d.w > d.h) == land;
-                            let (r, resp) = ui.allocate_exact_size(egui::vec2(48.0, 24.0), Sense::click());
-                            let p = ui.painter();
-                            p.rect_filled(r, 4.0, if on { theme::ACCENT_DIM } else if resp.hovered() { theme::HOVER } else { Color32::from_rgb(40, 44, 51) });
-                            if on {
-                                p.rect_stroke(r, 4.0, Stroke::new(1.0, theme::ACCENT), egui::StrokeKind::Inside);
-                            }
-                            p.text(r.center(), egui::Align2::CENTER_CENTER, label, egui::FontId::proportional(12.5), if on { Color32::WHITE } else { theme::TEXT });
-                            if resp.clicked() && !on {
-                                std::mem::swap(&mut d.w, &mut d.h);
-                            }
-                        }
-                    });
-                    ui.add_space(4.0);
-                    section_title(ui, "여백 (mm)");
-                    ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = 4.0;
-                        for (name, m) in MARGIN_PRESETS {
-                            let on = d.margins() == m;
-                            let resp = ui.add(egui::Button::new(egui::RichText::new(name).size(12.0).color(if on { Color32::WHITE } else { theme::TEXT })).fill(if on { theme::ACCENT_DIM } else { Color32::from_rgb(40, 44, 51) }).stroke(Stroke::new(1.0, if on { theme::ACCENT } else { theme::BORDER })).min_size(egui::vec2(0.0, 24.0)));
-                            let resp = resp.on_hover_text(format!("위 {} · 아래 {} · 왼쪽 {} · 오른쪽 {}", trim_num(m[0]), trim_num(m[1]), trim_num(m[2]), trim_num(m[3])));
-                            if resp.clicked() {
-                                [d.top, d.bottom, d.left, d.right] = m;
-                            }
-                        }
-                    });
-                    egui::Grid::new("margins").num_columns(4).spacing(egui::vec2(8.0, 6.0)).show(ui, |ui| {
-                        let mut field = |ui: &mut egui::Ui, label: &str, v: &mut f32, max: f32| {
-                            ui.label(egui::RichText::new(label).color(theme::TEXT_DIM));
-                            ui.add_sized([64.0, 22.0], egui::DragValue::new(v).range(0.0..=max).speed(0.5).max_decimals(1));
-                        };
-                        field(ui, "위", &mut d.top, d.h * 0.4);
-                        field(ui, "아래", &mut d.bottom, d.h * 0.4);
-                        ui.end_row();
-                        field(ui, "왼쪽", &mut d.left, d.w * 0.4);
-                        field(ui, "오른쪽", &mut d.right, d.w * 0.4);
-                        ui.end_row();
-                        field(ui, "머리말", &mut d.header, d.h * 0.3);
-                        field(ui, "꼬리말", &mut d.footer, d.h * 0.3);
-                        ui.end_row();
-                    });
-                    if several {
-                        ui.add_space(4.0);
-                        ui.horizontal(|ui| {
-                            ui.radio_value(&mut d.all, false, "이 구역만");
-                            ui.radio_value(&mut d.all, true, "문서 전체");
-                        });
-                    }
-                });
-            });
-            ui.add_space(16.0);
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let size = egui::vec2(88.0, 30.0);
-                if ui.add(egui::Button::new("취소").min_size(size)).clicked() {
-                    done = Some(false);
-                }
-                if ui.add(egui::Button::new(egui::RichText::new("적용").color(Color32::WHITE).strong()).fill(theme::ACCENT_DIM).stroke(Stroke::new(1.0, theme::ACCENT)).min_size(size)).clicked() {
-                    done = Some(true);
-                }
-                ui.label(egui::RichText::new(format!("글 쓰는 폭 {} × {} mm", trim_num((d.w - d.left - d.right).max(0.0)), trim_num((d.h - d.top - d.bottom).max(0.0)))).size(11.5).color(theme::TEXT_DIM));
-            });
-        });
-        if ctx.input(|i| i.key_pressed(Key::Escape)) {
-            done = Some(false);
-        }
+        let done = crate::features::page_setup::ui::show(ctx, &mut d, several);
         match done {
             Some(true) => {
                 let page = d.to_page();
@@ -2356,67 +2108,11 @@ impl App {
                 self.ed.paint_style(&st);
                 self.status.clear();
             }
-            if focused && !self.confirm_close && !self.confirm_lossy && !self.choose_format && self.page_dlg.is_none() && self.hf_dlg.is_none() && self.recover.is_empty() && self.hanja_pick.is_none() && !self.translate.is_open() && !self.picker.is_open() {
+            if focused && !self.confirm_close && !self.confirm_lossy && !self.choose_format && self.page_dlg.is_none() && self.hf_dlg.is_none() && self.recover.is_empty() && !self.hanja.is_open() && !self.translate.is_open() && !self.picker.is_open() {
                 self.handle_keys(ctx);
             }
         });
         let _ = caret_rect;
-    }
-
-    fn find_bar(&mut self, ui: &mut egui::Ui) {
-        let Some((mut q, mut r)) = self.find.clone() else { return };
-        let mut close = false;
-        ui.horizontal(|ui| {
-            let ir = ui.allocate_exact_size(egui::vec2(18.0, 18.0), Sense::hover()).0;
-            icons::paint(ui.painter(), ir, Icon::Find, theme::TEXT_DIM, theme::ACCENT);
-            let qe = ui.add(egui::TextEdit::singleline(&mut q).desired_width(200.0).hint_text("찾을 말"));
-            if self.focus_find {
-                qe.request_focus();
-                self.focus_find = false;
-            }
-            let enter = qe.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
-            if ui.button("다음 찾기").clicked() || enter {
-                if !self.ed.find_next(&q) {
-                    self.status = format!("'{q}'을(를) 찾지 못했습니다");
-                } else {
-                    self.status.clear();
-                    self.scroll_to_caret = true;
-                }
-                if enter {
-                    qe.request_focus();
-                }
-            }
-            if ui.button("이전 찾기").clicked() {
-                if !self.ed.find_prev(&q) {
-                    self.status = format!("'{q}'을(를) 찾지 못했습니다");
-                } else {
-                    self.status.clear();
-                    self.scroll_to_caret = true;
-                }
-            }
-            ui.separator();
-            let re = ui.add(egui::TextEdit::singleline(&mut r).desired_width(200.0).hint_text("바꿀 말"));
-            let enter_r = re.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
-            if ui.button("바꾸기").clicked() || enter_r {
-                self.ed.replace_next(&q, &r);
-                self.scroll_to_caret = true;
-                if enter_r {
-                    re.request_focus();
-                }
-            }
-            if ui.button("모두 바꾸기").clicked() {
-                let n = self.ed.replace_all(&q, &r);
-                self.status = format!("{n}곳을 바꿨습니다");
-            }
-            let esc = ui.input(|i| i.key_pressed(Key::Escape)) && !self.picker.is_open() && !self.confirm_close && !egui::Popup::is_any_open(ui.ctx());
-            if ui.button("닫기").clicked() || esc {
-                close = true;
-            }
-        });
-        self.find = if close { None } else { Some((q, r)) };
-        if close {
-            ui.memory_mut(|m| m.request_focus(egui::Id::new("document")));
-        }
     }
 
     fn select_paragraph(&mut self) {
@@ -2513,7 +2209,7 @@ impl eframe::App for App {
         if hanja_key_pressed()
             && ctx.input(|i| i.viewport().focused) != Some(false)
             && ctx.memory(|m| m.has_focus(egui::Id::new("document")))
-            && self.hanja_pick.is_none()
+            && !self.hanja.is_open()
         {
             self.commit_preedit();
             self.open_hanja();
@@ -2598,6 +2294,9 @@ impl eframe::App for App {
         if self.frames == 5 && self.capture.is_some() && std::env::var("TTDOC_SHOW").as_deref() == Ok("header") {
             let (header, footer, num) = self.ed.header_footer();
             self.hf_dlg = Some(crate::features::header_footer::ui::Dialog { header, footer, num });
+        }
+        if self.frames == 5 && self.capture.is_some() && std::env::var("TTDOC_SHOW").as_deref() == Ok("find") {
+            self.open_find();
         }
         // 쪽 추가 checked: two pages, then a new one put after the first.
         if self.capture.is_some() && std::env::var("TTDOC_SHOW").as_deref() == Ok("addpage") {
