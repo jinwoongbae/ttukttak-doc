@@ -673,6 +673,15 @@ impl App {
             let ready = !sv.needs_key() || !self.setup().key.is_empty();
             if t.editing_key || t.settings || !ready {
                 // Settings: the service, its key (with how to get one), the model.
+                // Come from the language question (a key is there), "← 뒤로" goes back.
+                let can_back = ready;
+                if can_back {
+                    if ui.add(egui::Button::new(egui::RichText::new("← 뒤로").color(theme::TEXT)).frame(false)).on_hover_text("번역 화면으로 (Esc)").clicked() {
+                        t.editing_key = false;
+                        t.settings = false;
+                    }
+                    ui.add_space(4.0);
+                }
                 ui.horizontal(|ui| {
                     ui.label(egui::RichText::new("번역 서비스").color(theme::TEXT));
                     let before = self.service;
@@ -748,24 +757,55 @@ impl App {
                         }
                     });
                 }
-                if sv != crate::translate::Service::DeepL {
+                let models = sv.models();
+                if !models.is_empty() {
+                    // Plain words to choose by; the model's name only small beside.
+                    let st = self.setup();
+                    let cur = st.model.trim().to_string();
+                    let known = cur.is_empty() || models.iter().any(|(_, id)| *id == cur);
+                    let shown = if !known {
+                        "직접 입력".to_string()
+                    } else {
+                        let (label, _) = models.iter().find(|(_, id)| *id == cur).copied().unwrap_or(models[0]);
+                        label.to_string()
+                    };
+                    ui.horizontal(|ui| {
+                        ui.label(egui::RichText::new("품질").color(theme::TEXT));
+                        egui::ComboBox::from_id_salt(("tr-model", sv.id())).width(280.0).selected_text(shown).show_ui(ui, |ui| {
+                            for (n, (label, id)) in models.iter().enumerate() {
+                                let on = if cur.is_empty() { n == 0 } else { *id == cur };
+                                if ui.add(egui::Button::selectable(on, *label).right_text(egui::RichText::new(*id).size(11.0).color(theme::TEXT_DIM))).clicked() {
+                                    st.model = if n == 0 { String::new() } else { id.to_string() };
+                                    ui.close();
+                                }
+                            }
+                        });
+                    });
+                    if !known {
+                        ui.horizontal(|ui| {
+                            ui.label(egui::RichText::new("모델 이름").size(12.0).color(theme::TEXT_DIM));
+                            ui.add(egui::TextEdit::singleline(&mut st.model).desired_width(220.0));
+                        });
+                    }
+                } else if sv == crate::translate::Service::Custom {
                     let st = self.setup();
                     ui.horizontal(|ui| {
-                        ui.label(egui::RichText::new("모델").color(theme::TEXT_DIM));
-                        let hint = if sv.default_model().is_empty() { "예: qwen3" } else { sv.default_model() };
-                        ui.add(egui::TextEdit::singleline(&mut st.model).desired_width(220.0).hint_text(hint));
-                        if !sv.default_model().is_empty() {
-                            ui.label(egui::RichText::new("비워 두면 기본값").size(12.0).color(theme::TEXT_DIM));
-                        }
+                        ui.label(egui::RichText::new("모델 이름").color(theme::TEXT_DIM));
+                        ui.add(egui::TextEdit::singleline(&mut st.model).desired_width(220.0).hint_text("예: qwen3"));
                     });
+                    ui.label(egui::RichText::new("서버에 설치한 모델 이름 (Ollama라면 'ollama list'에 나오는 이름)").size(11.0).color(theme::TEXT_DIM));
                 }
                 ui.add_space(10.0);
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui.add(egui::Button::new("취소").min_size(egui::vec2(72.0, 30.0))).clicked() || ui.input(|i| i.key_pressed(Key::Escape)) {
+                    let esc = ui.input(|i| i.key_pressed(Key::Escape));
+                    if can_back && esc {
+                        t.editing_key = false;
+                        t.settings = false;
+                    } else if ui.add(egui::Button::new("취소").min_size(egui::vec2(72.0, 30.0))).clicked() || esc {
                         close = true;
                     }
                     let ready = !self.service.needs_key() || !self.setup().key.is_empty();
-                    if ui.add_enabled(ready, egui::Button::new(egui::RichText::new("다음").color(Color32::WHITE).strong()).fill(theme::ACCENT_DIM).stroke(Stroke::new(1.0, theme::ACCENT)).min_size(egui::vec2(88.0, 30.0))).clicked() {
+                    if ui.add_enabled(ready, egui::Button::new(egui::RichText::new(if can_back { "완료" } else { "다음" }).color(Color32::WHITE).strong()).fill(theme::ACCENT_DIM).stroke(Stroke::new(1.0, theme::ACCENT)).min_size(egui::vec2(88.0, 30.0))).clicked() {
                         t.editing_key = false;
                         t.settings = false;
                     }
@@ -2986,6 +3026,11 @@ impl eframe::App for App {
         }
         if self.frames == 5 && self.capture.is_some() && std::env::var("TTDOC_SHOW").as_deref() == Ok("translate") {
             self.open_translate();
+        }
+        if self.frames == 20 && self.capture.is_some() && std::env::var("TTDOC_SHOW").as_deref() == Ok("translate") && std::env::var("TTDOC_SETTINGS").is_ok()
+            && let Some(t) = &mut self.tr
+        {
+            t.settings = true;
         }
         if let Some(out) = self.capture.clone() {
             self.allow_close = true;

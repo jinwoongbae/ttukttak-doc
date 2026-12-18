@@ -83,6 +83,28 @@ impl Service {
         }
     }
 
+    /// The models to choose from, in plain words: (label, model id). The
+    /// first is the default. Empty for DeepL (no choice) and Custom (typed).
+    pub fn models(self) -> &'static [(&'static str, &'static str)] {
+        match self {
+            Service::Gemini => &[
+                ("추천 · 빠르고 무료 한도 넉넉", "gemini-flash-latest"),
+                ("가장 빠르게 · 짧은 글에", "gemini-flash-lite-latest"),
+                ("최고 품질 · 느리고 무료 한도 적음", "gemini-pro-latest"),
+            ],
+            Service::Claude => &[
+                ("추천 · 최고 품질", "claude-opus-5-5"),
+                ("빠르고 저렴하게", "claude-sonnet-5-5"),
+                ("가장 저렴하게", "claude-haiku-5-5"),
+            ],
+            Service::OpenAI => &[
+                ("추천 · 빠르고 저렴하게", "gpt-5-mini"),
+                ("최고 품질 · 비쌈", "gpt-5"),
+            ],
+            Service::DeepL | Service::Custom => &[],
+        }
+    }
+
     /// Whether it reads the user's request (tone, terms); DeepL does not.
     pub fn takes_requests(self) -> bool {
         self != Service::DeepL
