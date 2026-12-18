@@ -6,6 +6,7 @@ mod features;
 #[cfg(test)]
 mod fuzz_tests;
 mod shared;
+mod widgets;
 
 use std::path::PathBuf;
 
