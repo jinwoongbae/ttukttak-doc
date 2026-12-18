@@ -33,6 +33,25 @@ pub struct Editor {
     /// The document as opened or last saved, so that undoing or deleting
     /// back to it is not "changed".
     clean: Document,
+    /// The last typing edit, for splitting typing into undo steps: by
+    /// word, by pause, and between typing and deleting.
+    last_edit: Option<(EditKind, std::time::Instant, Option<char>)>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum EditKind {
+    Insert,
+    Delete,
+}
+
+/// A copy of selected content with its character styles, for pasting
+/// within the program without losing bold, colours, sizes and so on.
+#[derive(Clone, Debug, Default)]
+pub struct RichClip {
+    /// What went to the system clipboard; pasting that same text uses `paras`.
+    pub text: String,
+    pub paras: Vec<Vec<Run>>,
+    pub styles: Vec<CharStyle>,
 }
 
 const UNDO_LIMIT: usize = 200;
@@ -54,6 +73,7 @@ impl Editor {
             order: Vec::new(),
             order_version: 0,
             clean: Document::default(),
+            last_edit: None,
         };
         e.clean = e.doc.clone();
         e.refresh_order();
@@ -106,6 +126,21 @@ impl Editor {
     fn changed(&mut self) {
         self.dirty = !self.same_as_clean();
         self.version += 1;
+    }
+
+    /// Whether a typing edit of `kind` may join the undo step before it:
+    /// not after a pause, not when switching between typing and deleting,
+    /// and not when a new word starts after a space.
+    fn joins(&mut self, kind: EditKind, first: Option<char>) -> bool {
+        let now = std::time::Instant::now();
+        let ok = self.typing
+            && self.last_edit.is_some_and(|(k, t, last)| {
+                k == kind
+                    && now.duration_since(t) < std::time::Duration::from_millis(1500)
+                    && !(kind == EditKind::Insert && last.is_some_and(char::is_whitespace) && first.is_some_and(|c| !c.is_whitespace()))
+            });
+        self.last_edit = Some((kind, now, if kind == EditKind::Insert { first } else { None }));
+        ok
     }
 
     /// Starts an edit: one undo step, unless it continues typing.
@@ -187,6 +222,180 @@ impl Editor {
         self.caret = Pos { path: last, off: n };
     }
 
+    /// The start of the word before the caret (Ctrl+Left): spaces, then a
+    /// word or a run of other marks; at a paragraph's start, the end of the one before.
+    pub fn word_left_pos(&mut self) -> Pos {
+        self.refresh_order();
+        let p = self.caret.clone();
+        if p.off == 0 {
+            let i = self.index_of(&p.path);
+            return if i > 0 { let prev = self.order[i - 1].clone(); Pos { off: self.para_len(&prev), path: prev } } else { p };
+        }
+        let chars: Vec<char> = self.doc.para(&p.path).map(|x| x.plain_text().chars().collect()).unwrap_or_default();
+        let mut o = p.off.min(chars.len());
+        while o > 0 && chars[o - 1].is_whitespace() {
+            o -= 1;
+        }
+        if o > 0 {
+            let k = word_class(chars[o - 1]);
+            while o > 0 && word_class(chars[o - 1]) == k && !chars[o - 1].is_whitespace() {
+                o -= 1;
+            }
+        }
+        Pos { path: p.path, off: o }
+    }
+
+    /// The start of the next word (Ctrl+Right): past this word and the spaces after it.
+    pub fn word_right_pos(&mut self) -> Pos {
+        self.refresh_order();
+        let p = self.caret.clone();
+        let chars: Vec<char> = self.doc.para(&p.path).map(|x| x.plain_text().chars().collect()).unwrap_or_default();
+        if p.off >= chars.len() {
+            let i = self.index_of(&p.path);
+            return if i + 1 < self.order.len() { Pos { path: self.order[i + 1].clone(), off: 0 } } else { p };
+        }
+        let mut o = p.off;
+        if !chars[o].is_whitespace() {
+            let k = word_class(chars[o]);
+            while o < chars.len() && word_class(chars[o]) == k && !chars[o].is_whitespace() {
+                o += 1;
+            }
+        }
+        while o < chars.len() && chars[o].is_whitespace() {
+            o += 1;
+        }
+        Pos { path: p.path, off: o }
+    }
+
+    pub fn word_left(&mut self, extend: bool) {
+        let p = self.word_left_pos();
+        self.set_caret(p, extend);
+    }
+
+    pub fn word_right(&mut self, extend: bool) {
+        let p = self.word_right_pos();
+        self.set_caret(p, extend);
+    }
+
+    /// Ctrl+Backspace / Ctrl+Delete: deletes to the start of this word or the next one.
+    pub fn delete_word(&mut self, forward: bool) {
+        if self.selection().is_some() {
+            return self.delete_selection();
+        }
+        let to = if forward { self.word_right_pos() } else { self.word_left_pos() };
+        if to.path != self.caret.path {
+            return if forward { self.delete() } else { self.backspace() };
+        }
+        if to == self.caret {
+            return;
+        }
+        self.anchor = Some(to);
+        self.delete_selection();
+    }
+
+    /// The selection's content with its styles (text runs, tabs and line
+    /// breaks; pictures and other objects make it plain text only).
+    pub fn selected_rich(&mut self) -> Option<RichClip> {
+        let (a, b) = self.selection()?;
+        let text = self.selected_text();
+        let (ia, ib) = (self.index_of(&a.path), self.index_of(&b.path));
+        let mut paras = Vec::new();
+        for i in ia..=ib {
+            let p = self.order[i].clone();
+            let para = self.doc.para(&p)?;
+            let (from, to) = (if i == ia { a.off } else { 0 }, if i == ib { b.off } else { para.len() });
+            let runs = para.slice(from, to.max(from));
+            if runs.iter().any(|r| matches!(r.kind, RunKind::Picture(_) | RunKind::Object { .. })) {
+                return None;
+            }
+            paras.push(runs);
+        }
+        Some(RichClip { text, paras, styles: self.doc.char_styles.clone() })
+    }
+
+    /// Pastes content copied with `selected_rich`, keeping its styles.
+    pub fn insert_rich(&mut self, clip: &RichClip) {
+        self.begin(false);
+        self.delete_selection_inner();
+        self.anchor = None;
+        for (i, runs) in clip.paras.iter().enumerate() {
+            if i > 0 {
+                self.split_here();
+            }
+            for r in runs {
+                let style = clip.styles.get(r.cs).cloned().unwrap_or_default();
+                let cs = intern(&mut self.doc.char_styles, style);
+                let n = r.len();
+                if let Some(p) = self.doc.para_mut(&self.caret.path) {
+                    p.insert_run(self.caret.off, Run { kind: r.kind.clone(), cs });
+                    self.caret.off += n;
+                }
+            }
+        }
+        self.pending_style = None;
+        self.changed();
+        self.refresh_order();
+    }
+
+    /// Tab and Shift+Tab in a table: to the next or previous cell; Tab in
+    /// the last cell adds a row. Returns false outside tables.
+    pub fn next_cell(&mut self, back: bool) -> bool {
+        let Some((tp, ci)) = self.table_here() else { return false };
+        self.refresh_order();
+        let in_cell = |p: &ParaPath, c: usize| p.0.len() > tp.len() + 1 && p.0[..tp.len()] == tp[..] && p.0[tp.len()] == c;
+        let target = if back {
+            if ci == 0 {
+                return true;
+            }
+            self.order.iter().find(|p| in_cell(p, ci - 1)).cloned()
+        } else {
+            let n = self.table_mut(&tp).map(|t| t.cells.len()).unwrap_or(0);
+            if ci + 1 >= n {
+                self.add_row(true);
+                self.refresh_order();
+            }
+            self.order.iter().find(|p| in_cell(p, ci + 1)).cloned()
+        };
+        if let Some(p) = target {
+            let n = self.para_len(&p);
+            self.anchor = Some(Pos { path: p.clone(), off: 0 });
+            self.caret = Pos { path: p, off: n };
+            if n == 0 {
+                self.anchor = None;
+            }
+            self.typing = false;
+            self.pending_style = None;
+        }
+        true
+    }
+
+    /// Whether the selection covers the whole document.
+    fn selects_all(&mut self) -> bool {
+        let Some((a, b)) = self.selection() else { return false };
+        self.refresh_order();
+        let (Some(first), Some(last)) = (self.order.first().cloned(), self.order.last().cloned()) else { return false };
+        a.off == 0 && a.path == first && b.path == last && b.off == self.para_len(&last)
+    }
+
+    /// The character style shown for the caret: with a selection, its
+    /// first letter's (whichever way it was made); otherwise what typing uses.
+    pub fn style_shown(&self) -> usize {
+        // Paths sort in reading order, so the earlier end needs no lookup.
+        let sel = self.anchor.as_ref().filter(|a| **a != self.caret).map(|a| {
+            let c = &self.caret;
+            if (&a.path, a.off) <= (&c.path, c.off) { (a.clone(), c.clone()) } else { (c.clone(), a.clone()) }
+        });
+        if let Some((a, b)) = sel {
+            if let Some(p) = self.doc.para(&a.path) {
+                let at = if a.path == b.path || a.off < p.len() { a.off + 1 } else { a.off };
+                if let Some(s) = p.style_at(at.min(p.len().max(1))) {
+                    return s;
+                }
+            }
+        }
+        self.style_here()
+    }
+
     /// The character style typed text gets at the caret.
     pub fn style_here(&self) -> usize {
         if let Some(s) = self.pending_style.filter(|s| *s < self.doc.char_styles.len()) {
@@ -240,6 +449,21 @@ impl Editor {
 
     /// Removes the selected content; the caret ends at its start.
     fn delete_selection_inner(&mut self) -> bool {
+        if self.selects_all() {
+            // Everything goes, tables and all: one empty paragraph per section.
+            let (a, _) = self.selection().unwrap();
+            let ps = self.doc.para(&a.path).map(|p| p.ps).unwrap_or(0);
+            let cs = self.doc.para(&a.path).and_then(|p| p.style_at(1)).unwrap_or(0);
+            for sec in &mut self.doc.sections {
+                sec.blocks = vec![Block::Para(Para::new(ps))];
+            }
+            self.anchor = None;
+            self.caret = Pos { path: ParaPath(vec![0, 0]), off: 0 };
+            self.pending_style = Some(cs);
+            self.version += 1;
+            self.refresh_order();
+            return true;
+        }
         let Some((a, b)) = self.selection() else { return false };
         self.anchor = None;
         if a.path == b.path {
@@ -298,6 +522,15 @@ impl Editor {
             return;
         }
         let typing = !text.contains('\n') && text.chars().count() <= 2 && self.selection().is_none();
+        if typing && !self.joins(EditKind::Insert, text.chars().next()) {
+            self.typing = false;
+        }
+        if typing {
+            // The step's last letter decides where the next word starts.
+            if let Some((_, _, last)) = &mut self.last_edit {
+                *last = text.chars().last();
+            }
+        }
         self.begin(typing);
         let style = self.style_here();
         self.delete_selection_inner();
@@ -365,8 +598,31 @@ impl Editor {
     pub fn newline(&mut self) {
         self.begin(false);
         self.delete_selection_inner();
-        self.split_here();
+        if !self.paragraph_above_table() {
+            self.split_here();
+        }
         self.changed();
+    }
+
+    /// Enter at the very start of a table's first cell, when nothing comes
+    /// before the table in its section or cell: a paragraph goes above the
+    /// table, so text can be written there.
+    fn paragraph_above_table(&mut self) -> bool {
+        let Some((tp, ci)) = self.table_here() else { return false };
+        let p = &self.caret.path.0;
+        if ci != 0 || self.caret.off != 0 || p[p.len() - 1] != 0 || tp[tp.len() - 1] != 0 {
+            return false;
+        }
+        let ps = self.para_style_here();
+        let (last, parent) = tp.split_last().unwrap();
+        let Some(blocks) = self.doc.blocks_at_mut(parent) else { return false };
+        blocks.insert(*last, Block::Para(Para::new(ps)));
+        let mut np = parent.to_vec();
+        np.push(*last);
+        self.caret = Pos { path: ParaPath(np), off: 0 };
+        self.version += 1;
+        self.refresh_order();
+        true
     }
 
     /// Joins the paragraph after `path` into it, if they share a parent.
@@ -392,6 +648,9 @@ impl Editor {
             return self.delete_selection();
         }
         if self.caret.off > 0 {
+            if !self.joins(EditKind::Delete, None) {
+                self.typing = false;
+            }
             self.begin(true);
             let off = self.caret.off;
             if let Some(p) = self.doc.para_mut(&self.caret.path) {
@@ -446,6 +705,9 @@ impl Editor {
         }
         let n = self.para_len(&self.caret.path);
         if self.caret.off < n {
+            if !self.joins(EditKind::Delete, None) {
+                self.typing = false;
+            }
             self.begin(true);
             let off = self.caret.off;
             if let Some(p) = self.doc.para_mut(&self.caret.path) {
@@ -941,6 +1203,17 @@ impl Editor {
     }
 }
 
+/// Letters and digits make words (Hangul included); other marks group by themselves.
+fn word_class(c: char) -> u8 {
+    if c.is_whitespace() {
+        0
+    } else if c.is_alphanumeric() || c == '_' {
+        1
+    } else {
+        2
+    }
+}
+
 /// The first match of `q` in `text` starting at `from`, starting before `until`.
 /// Case folding that keeps one char per char, so positions stay the same.
 fn fold(s: &str) -> Vec<char> {
@@ -1128,6 +1401,101 @@ mod tests {
 
     fn text(e: &Editor) -> String {
         e.doc.plain_text()
+    }
+
+    /// Typed text undoes word by word, and typing and deleting are separate steps.
+    #[test]
+    fn undo_goes_word_by_word() {
+        let mut e = Editor::new(Document::blank());
+        for c in "가나 다라 마".chars() {
+            e.insert(&c.to_string());
+        }
+        e.backspace();
+        e.undo();
+        assert_eq!(text(&e), "가나 다라 마\n");
+        e.undo();
+        assert_eq!(text(&e), "가나 다라 \n");
+        e.undo();
+        assert_eq!(text(&e), "가나 \n");
+        e.undo();
+        assert_eq!(text(&e), "\n");
+    }
+
+    #[test]
+    fn words_left_right_and_ctrl_backspace() {
+        let mut e = ed("뚝딱 문서, 만들기");
+        e.caret.off = 0;
+        e.word_right(false);
+        assert_eq!(e.caret.off, 3);
+        e.word_right(false);
+        assert_eq!(e.caret.off, 5);
+        e.word_right(false);
+        assert_eq!(e.caret.off, 7);
+        e.word_left(false);
+        assert_eq!(e.caret.off, 5);
+        e.caret.off = 10;
+        e.delete_word(false);
+        assert_eq!(text(&e), "뚝딱 문서, \n");
+        e.caret.off = 0;
+        e.delete_word(true);
+        assert_eq!(text(&e), "문서, \n");
+    }
+
+    #[test]
+    fn tab_moves_through_cells_and_adds_a_row() {
+        let mut e = Editor::new(Document::blank());
+        e.insert_table(1, 2);
+        e.insert("가");
+        assert!(e.next_cell(false));
+        assert_eq!(e.caret.path.0[2], 1);
+        assert!(e.next_cell(false));
+        assert_eq!(e.caret.path.0[2], 2, "a new row's first cell");
+        assert!(e.next_cell(true));
+        assert!(e.next_cell(true));
+        assert_eq!((e.caret.path.0[2], e.selection().map(|(a, b)| (a.off, b.off))), (0, Some((0, 1))));
+        let mut plain = ed("x");
+        assert!(!plain.next_cell(false));
+    }
+
+    #[test]
+    fn select_all_delete_leaves_one_empty_paragraph() {
+        let mut e = ed("위");
+        e.insert_table(2, 2);
+        e.insert("칸");
+        e.select_all();
+        e.delete_selection();
+        assert_eq!(e.doc.sections[0].blocks.len(), 1);
+        assert_eq!(text(&e), "\n");
+    }
+
+    #[test]
+    fn enter_before_a_leading_table_makes_room_above() {
+        let mut e = Editor::new(Document::blank());
+        e.insert_table(1, 1);
+        e.doc.sections[0].blocks.remove(0);
+        e.caret = Pos { path: ParaPath(vec![0, 0, 0, 0]), off: 0 };
+        e.refresh_order();
+        e.newline();
+        assert!(matches!(e.doc.sections[0].blocks[0], Block::Para(_)));
+        assert_eq!(e.caret.path, ParaPath(vec![0, 0]));
+    }
+
+    #[test]
+    fn copy_paste_keeps_styles_and_backward_selection_shows_its_style() {
+        let mut e = ed("보통 굵게");
+        e.anchor = Some(Pos { path: e.caret.path.clone(), off: 3 });
+        e.restyle(&|s| s.bold = true);
+        // Selected right to left: the toolbar shows the selected letters' style.
+        e.anchor = Some(Pos { path: e.caret.path.clone(), off: 5 });
+        e.caret.off = 3;
+        assert!(e.doc.char_styles[e.style_shown()].bold);
+        let clip = e.selected_rich().unwrap();
+        e.set_caret(Pos { path: e.caret.path.clone(), off: 0 }, false);
+        e.insert_rich(&clip);
+        assert_eq!(text(&e), "굵게보통 굵게\n");
+        let p = e.doc.para(&e.caret.path).unwrap();
+        assert!(e.doc.char_styles[p.style_at(1).unwrap()].bold);
+        assert!(!e.doc.char_styles[p.style_at(3).unwrap()].bold);
     }
 
     #[test]

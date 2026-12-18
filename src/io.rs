@@ -47,5 +47,14 @@ pub fn save(doc: &Document, path: &Path) -> Result<(), String> {
         Some(Format::Docx) => crate::docx::write(doc)?,
         _ => return Err("hwpx 또는 docx로 저장할 수 있습니다".into()),
     };
-    std::fs::write(path, bytes).map_err(|e| format!("{}: {e}", path.display()))
+    // Written beside the file first and then put in its place, so a failure
+    // halfway (a full disk, a crash) leaves the old file as it was.
+    let err = |e: std::io::Error| format!("{}: {e}", path.display());
+    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let tmp = path.with_file_name(format!(".{name}.ttukttak-tmp"));
+    std::fs::write(&tmp, bytes).map_err(err)?;
+    std::fs::rename(&tmp, path).map_err(|e| {
+        let _ = std::fs::remove_file(&tmp);
+        err(e)
+    })
 }

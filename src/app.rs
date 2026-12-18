@@ -57,6 +57,15 @@ pub struct App {
     scroll_to_caret: bool,
     blink: Instant,
     goal_x: Option<f32>,
+    /// The caret is shown at the end of its line rather than the start of
+    /// the next, while it stays at this position (End on a wrapped line).
+    eol: Option<Pos>,
+    /// What was last copied, with its styles, for pasting within the program.
+    clip: Option<crate::editor::RichClip>,
+    /// Height of the page view, for PageUp and PageDown.
+    view_h: f32,
+    /// Asking before overwriting a file with things the program drops.
+    confirm_lossy: bool,
     dragging: bool,
     confirm_close: bool,
     /// What to do once the "save first?" question is answered.
@@ -140,6 +149,10 @@ impl App {
             scroll_to_caret: false,
             blink: Instant::now(),
             goal_x: None,
+            eol: None,
+            clip: None,
+            view_h: 600.0,
+            confirm_lossy: false,
             dragging: false,
             confirm_close: false,
             pending: None,
@@ -243,6 +256,7 @@ impl App {
         self.textures = t.textures;
         self.status = t.status;
         self.goal_x = t.goal_x;
+        self.eol = None;
         self.uid = t.uid;
         self.page_rects.clear();
         self.dragging = false;
@@ -344,6 +358,11 @@ impl App {
     /// Saves to the document's own file, or asks which kind of document to save as.
     fn save(&mut self, ask: bool) {
         match self.ed.doc.path.clone() {
+            // Writing over the file would drop what the program cannot keep
+            // (equations, drawings, footnotes …): asked first.
+            Some(_) if !ask && crate::io::can_save(self.ed.doc.path.as_ref().unwrap()) && !self.ed.doc.skipped.is_empty() => {
+                self.confirm_lossy = true;
+            }
             Some(p) if !ask && crate::io::can_save(&p) => {
                 self.write_to(p);
             }
@@ -376,6 +395,8 @@ impl App {
             Ok(()) => {
                 self.ed.doc.path = Some(p.clone());
                 self.ed.doc.format = Format::from_path(&p);
+                // What could not be kept is not in the saved file either.
+                self.ed.doc.skipped.clear();
                 self.ed.saved();
                 self.status = format!("저장했습니다: {}", p.display());
                 true
@@ -384,6 +405,58 @@ impl App {
                 self.status = e;
                 false
             }
+        }
+    }
+
+    /// "Saving over the file drops …": before Ctrl+S overwrites a document
+    /// with content the program could not read.
+    fn lossy_window(&mut self, ctx: &egui::Context) {
+        if !self.confirm_lossy {
+            return;
+        }
+        let what = self.ed.doc.skipped.iter().map(|(n, c)| format!("{n} {c}개")).collect::<Vec<_>>().join(", ");
+        let mut answer = None;
+        egui::Modal::new(egui::Id::new("lossy")).frame(egui::Frame::new().fill(theme::PANEL).stroke(Stroke::new(1.0, theme::BORDER)).corner_radius(12).inner_margin(20)).show(ctx, |ui| {
+            ui.set_width(400.0);
+            ui.label(egui::RichText::new("원래 파일에 저장하면 빠지는 내용이 있습니다").heading().color(theme::TEXT));
+            ui.add_space(4.0);
+            ui.label(egui::RichText::new(format!("이 문서의 {what}은(는) 뚝딱문서가 아직 다루지 못해, 그대로 저장하면 원래 파일에서 사라집니다. 다른 이름으로 저장하면 원래 파일은 그대로 남습니다.")).color(theme::TEXT_DIM));
+            ui.add_space(10.0);
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui.add(egui::Button::new("취소").min_size(egui::vec2(72.0, 30.0))).clicked() || ui.input(|i| i.key_pressed(Key::Escape)) {
+                    answer = Some(0);
+                }
+                if ui.add(egui::Button::new("그래도 저장").min_size(egui::vec2(96.0, 30.0))).clicked() {
+                    answer = Some(2);
+                }
+                if ui.add(egui::Button::new(egui::RichText::new("다른 이름으로 저장").color(Color32::WHITE).strong()).fill(theme::ACCENT_DIM).stroke(Stroke::new(1.0, theme::ACCENT)).min_size(egui::vec2(128.0, 30.0))).clicked() {
+                    answer = Some(1);
+                }
+            });
+        });
+        match answer {
+            Some(1) => {
+                // On to "which kind?", which carries on what waited for the save.
+                self.confirm_lossy = false;
+                self.choose_format = true;
+            }
+            Some(2) => {
+                self.confirm_lossy = false;
+                let saved = self.ed.doc.path.clone().is_some_and(|p| self.write_to(p));
+                if let Some(act) = self.after_save.take()
+                    && saved
+                    && !self.ed.dirty
+                {
+                    self.run(act, Some(ctx));
+                }
+                self.want_focus = true;
+            }
+            Some(_) => {
+                self.confirm_lossy = false;
+                self.after_save = None;
+                self.want_focus = true;
+            }
+            None => {}
         }
     }
 
@@ -493,16 +566,49 @@ impl App {
         self.zoom * PT
     }
 
+    /// The line the caret is on: the end of a wrapped line when put there.
+    fn caret_line(&self) -> Option<usize> {
+        let c = &self.ed.caret;
+        if self.eol.as_ref() == Some(c) && self.preedit.is_empty()
+            && let Some(i) = self.layout.lines.iter().position(|l| l.path == c.path && l.end == c.off && l.start < c.off)
+        {
+            return Some(i);
+        }
+        self.layout.line_index(&c.path, c.off)
+    }
+
+    /// Puts the caret at `off` on line `li`; at the end of a line that wraps
+    /// into another of the same paragraph it stays shown on this line.
+    fn place(&mut self, li: usize, off: usize, extend: bool) {
+        let l = &self.layout.lines[li];
+        let p = Pos { path: l.path.clone(), off };
+        let wraps = self.layout.lines.get(li + 1).is_some_and(|n| n.path == l.path);
+        let at_end = wraps && off == l.end && off > l.start;
+        self.ed.set_caret(p.clone(), extend);
+        self.eol = at_end.then_some(p);
+    }
+
     fn caret_screen(&self) -> Option<Rect> {
         let off = self.ed.caret.off + self.preedit.chars().count();
-        let (page, x, y, h) = self.layout.caret(&self.ed.caret.path, off)?;
+        let at_eol = self.preedit.is_empty().then(|| self.caret_line()).flatten().filter(|_| self.eol.as_ref() == Some(&self.ed.caret));
+        let (page, x, y, h) = match at_eol {
+            Some(li) => {
+                let l = &self.layout.lines[li];
+                (l.page, *l.xs.last()?, l.y, l.h)
+            }
+            None => self.layout.caret(&self.ed.caret.path, off)?,
+        };
         let r = self.page_rects.get(page)?;
         let s = self.scale();
         // As tall as the letters there, not the whole line: line spacing and
         // tall things elsewhere on the line would make it huge.
-        let cs = &self.ed.doc.char_styles[self.ed.style_here().min(self.ed.doc.char_styles.len() - 1)];
+        let cs = &self.ed.doc.char_styles[self.ed.style_shown().min(self.ed.doc.char_styles.len() - 1)];
         let size = cs.size * if cs.vert != 0 { 0.7 } else { 1.0 };
-        let (top, height) = match self.layout.caret_baseline(&self.ed.caret.path, off) {
+        let base = match at_eol {
+            Some(li) => Some(self.layout.lines[li].baseline),
+            None => self.layout.caret_baseline(&self.ed.caret.path, off),
+        };
+        let (top, height) = match base {
             Some(base) => {
                 let top = (base - size * 0.92).max(y);
                 (top, (base + size * 0.24).min(y + h) - top)
@@ -512,33 +618,69 @@ impl App {
         Some(Rect::from_min_size(r.min + Vec2::new(x * s, top * s), Vec2::new(1.5, height.max(1.0) * s)))
     }
 
-    fn vertical(&mut self, dir: i32, extend: bool) {
-        let Some(li) = self.layout.line_index(&self.ed.caret.path, self.ed.caret.off) else { return };
+    /// Up or down a line: to the nearest line above or below whose column
+    /// (the cell, in a table) is under the caret, keeping the caret's x.
+    fn vertical(&mut self, dir: i32, extend: bool) -> bool {
+        let Some(li) = self.caret_line() else { return false };
         let line = &self.layout.lines[li];
-        let x = self.goal_x.unwrap_or_else(|| line.xs[(self.ed.caret.off - line.start).min(line.xs.len() - 1)]);
-        let ni = li as i64 + dir as i64;
-        if ni < 0 || ni as usize >= self.layout.lines.len() {
-            return;
+        let at_eol = self.eol.as_ref() == Some(&self.ed.caret);
+        let x = self.goal_x.unwrap_or_else(|| if at_eol { *line.xs.last().unwrap_or(&0.0) } else { line.xs[(self.ed.caret.off - line.start).min(line.xs.len() - 1)] });
+        let key = |l: &crate::layout::LineBox| (l.page, l.y);
+        let here = key(line);
+        let beyond = |l: &crate::layout::LineBox| {
+            let k = key(l);
+            if dir > 0 { k.0 > here.0 || (k.0 == here.0 && k.1 > here.1 + 0.5) } else { k.0 < here.0 || (k.0 == here.0 && k.1 < here.1 - 0.5) }
+        };
+        let nearer = |a: (usize, f32), b: (usize, f32)| if dir > 0 { a.0 < b.0 || (a.0 == b.0 && a.1 < b.1) } else { a.0 > b.0 || (a.0 == b.0 && a.1 > b.1) };
+        let mut best: Option<usize> = None;
+        for (i, l) in self.layout.lines.iter().enumerate() {
+            if !beyond(l) || x < l.left - 1.0 || x > l.right + 1.0 {
+                continue;
+            }
+            if best.is_none_or(|b| nearer(key(l), key(&self.layout.lines[b]))) {
+                best = Some(i);
+            }
         }
-        let nl = &self.layout.lines[ni as usize];
-        let off = nl.offset_at(x);
-        let p = Pos { path: nl.path.clone(), off };
-        self.ed.set_caret(p, extend);
+        let Some(ni) = best else { return false };
+        let off = self.layout.lines[ni].offset_at(x);
+        self.place(ni, off, extend);
         self.goal_x = Some(x);
+        true
+    }
+
+    /// PageUp / PageDown: about a screen's height up or down.
+    fn page_move(&mut self, dir: i32, extend: bool) {
+        let s = self.scale();
+        let step = (self.view_h * 0.9 / s).max(20.0);
+        let Some(start) = self.caret_line().map(|i| (self.layout.lines[i].page, self.layout.lines[i].y)) else { return };
+        let page_h: Vec<f32> = self.layout.pages.iter().map(|p| p.height + GAP / s).collect();
+        let abs = |(p, y): (usize, f32)| page_h[..p.min(page_h.len())].iter().sum::<f32>() + y;
+        let from = abs(start);
+        for _ in 0..2000 {
+            if !self.vertical(dir, extend) {
+                break;
+            }
+            let Some(i) = self.caret_line() else { break };
+            let l = &self.layout.lines[i];
+            if (abs((l.page, l.y)) - from).abs() >= step {
+                break;
+            }
+        }
     }
 
     fn line_edge(&mut self, end: bool, extend: bool) {
-        let Some(li) = self.layout.line_index(&self.ed.caret.path, self.ed.caret.off) else { return };
+        let Some(li) = self.caret_line() else { return };
         let l = &self.layout.lines[li];
         let off = if end {
-            // Before the trailing space or break of a wrapped line.
-            let last = li + 1 < self.layout.lines.len() && self.layout.lines[li + 1].path == l.path;
-            if last { l.end.saturating_sub(1).max(l.start) } else { l.end }
+            // A wrapped line ending in a space or break: before it. One broken
+            // between letters (Korean text mostly): after its last letter.
+            let wraps = li + 1 < self.layout.lines.len() && self.layout.lines[li + 1].path == l.path;
+            let last_char = self.ed.doc.para(&l.path).and_then(|p| p.plain_text().chars().nth(l.end.saturating_sub(1)));
+            if wraps && last_char.is_some_and(|c| c.is_whitespace() || c == '\n') { l.end.saturating_sub(1).max(l.start) } else { l.end }
         } else {
             l.start
         };
-        let p = Pos { path: l.path.clone(), off };
-        self.ed.set_caret(p, extend);
+        self.place(li, off, extend);
     }
 
     fn handle_keys(&mut self, ctx: &egui::Context) {
@@ -553,6 +695,10 @@ impl App {
                     self.after_edit();
                 }
                 Event::Ime(egui::ImeEvent::Preedit { text, .. }) if !text.is_empty() => {
+                    // Composing over a selection replaces it from the first letter on.
+                    if self.preedit.is_empty() && self.ed.selection().is_some() {
+                        self.ed.delete_selection();
+                    }
                     self.committed = None;
                     self.preedit = text;
                     self.scroll_to_caret = true;
@@ -572,19 +718,26 @@ impl App {
                 Event::Copy => {
                     let t = self.ed.selected_text();
                     if !t.is_empty() {
+                        self.clip = self.ed.selected_rich();
                         ctx.copy_text(t);
                     }
                 }
                 Event::Cut => {
                     let t = self.ed.selected_text();
                     if !t.is_empty() {
+                        self.clip = self.ed.selected_rich();
                         ctx.copy_text(t);
                         self.ed.delete_selection();
                         self.after_edit();
                     }
                 }
                 Event::Paste(t) => {
-                    self.ed.insert(&t.replace("\r\n", "\n"));
+                    let t = t.replace("\r\n", "\n");
+                    // Copied here: pasted with its styles. From elsewhere: the text.
+                    match self.clip.clone().filter(|c| c.text.replace("\r\n", "\n") == t) {
+                        Some(c) => self.ed.insert_rich(&c),
+                        None => self.ed.insert(&t),
+                    }
                     self.after_edit();
                 }
                 Event::Key { key, pressed: true, modifiers, .. } => self.key(ctx, key, modifiers),
@@ -607,6 +760,14 @@ impl App {
         let sh = m.shift;
         let mut moved = true;
         match key {
+            Key::ArrowLeft if cmd => {
+                self.ed.word_left(sh);
+                self.goal_x = None;
+            }
+            Key::ArrowRight if cmd => {
+                self.ed.word_right(sh);
+                self.goal_x = None;
+            }
             Key::ArrowLeft => {
                 self.ed.left(sh);
                 self.goal_x = None;
@@ -615,8 +776,14 @@ impl App {
                 self.ed.right(sh);
                 self.goal_x = None;
             }
-            Key::ArrowUp => self.vertical(-1, sh),
-            Key::ArrowDown => self.vertical(1, sh),
+            Key::ArrowUp => {
+                self.vertical(-1, sh);
+            }
+            Key::ArrowDown => {
+                self.vertical(1, sh);
+            }
+            Key::PageUp => self.page_move(-1, sh),
+            Key::PageDown => self.page_move(1, sh),
             Key::Home if cmd => {
                 let first = self.ed.paths().first().cloned();
                 if let Some(p) = first {
@@ -641,6 +808,14 @@ impl App {
                 }
                 self.after_edit();
             }
+            Key::Backspace if cmd => {
+                self.ed.delete_word(false);
+                self.after_edit();
+            }
+            Key::Delete if cmd => {
+                self.ed.delete_word(true);
+                self.after_edit();
+            }
             Key::Backspace => {
                 self.ed.backspace();
                 self.after_edit();
@@ -661,7 +836,10 @@ impl App {
                 moved = false;
             }
             Key::Tab => {
-                self.ed.insert("\t");
+                // In a table: to the next (Shift: previous) cell, as in 한글 and Word.
+                if !self.ed.next_cell(sh) {
+                    self.ed.insert("\t");
+                }
                 self.after_edit();
             }
             Key::A if cmd => {
@@ -695,6 +873,7 @@ impl App {
             Key::N if cmd => self.new_doc(),
             Key::Plus | Key::Equals if cmd => self.zoom = (self.zoom * 1.1).min(5.0),
             Key::Minus if cmd => self.zoom = (self.zoom / 1.1).max(0.25),
+            Key::Num0 if cmd => self.zoom = 1.0,
             _ => moved = false,
         }
         if moved {
@@ -718,7 +897,7 @@ impl App {
     }
 
     fn toggle(&mut self, f: fn(&mut CharStyle) -> &mut bool) {
-        let cur = *f(&mut self.ed.doc.char_styles[self.ed.style_here()].clone());
+        let cur = *f(&mut self.ed.doc.char_styles[self.ed.style_shown()].clone());
         self.ed.restyle(&|s| *f(s) = !cur);
     }
 
@@ -892,11 +1071,11 @@ impl App {
                     }
                 });
                 group(ui, "편집", |ui| {
-                    if tool_button(ui, Icon::Undo, "되돌리기", "되돌리기 (Ctrl+Z)").clicked() {
-                        self.ed.undo();
+                    if tool_button(ui, Icon::Undo, "되돌리기", "되돌리기 (Ctrl+Z)").clicked() && self.ed.undo() {
+                        self.after_edit();
                     }
-                    if tool_button(ui, Icon::Redo, "다시", "다시 하기 (Ctrl+Y)").clicked() {
-                        self.ed.redo();
+                    if tool_button(ui, Icon::Redo, "다시", "다시 하기 (Ctrl+Y)").clicked() && self.ed.redo() {
+                        self.after_edit();
                     }
                     if tool_button(ui, Icon::Find, "찾기", "찾기·바꾸기 (Ctrl+F)").clicked() {
                         self.open_find();
@@ -941,7 +1120,7 @@ impl App {
     }
 
     fn char_group(&mut self, ui: &mut egui::Ui) {
-        let cs = self.ed.doc.char_styles[self.ed.style_here()].clone();
+        let cs = self.ed.doc.char_styles[self.ed.style_shown()].clone();
         // Both rows are laid out on one grid so they start and end together:
         // row 2 = B I U S | x² x₂ | 글자 색 형광펜, row 1 = 글꼴, 크기, 가+ 가-.
         const SP: f32 = 2.0;
@@ -1428,7 +1607,28 @@ impl App {
         let max_w = self.layout.pages.iter().map(|p| p.width * s).fold(0.0, f32::max) + 2.0 * GAP;
         let id = egui::Id::new("document");
         let caret_rect = self.caret_screen();
+        self.view_h = ui.available_height();
+        // Ctrl+wheel (and pinch) zoom the pages, keeping the point under the
+        // pointer where it is.
+        let zd = ctx.input(|i| i.zoom_delta());
+        let mut zoom_at: Option<(Pos2, f32)> = None;
+        if zd != 1.0 && ui.rect_contains_pointer(ui.max_rect()) {
+            let old = self.zoom;
+            self.zoom = (self.zoom * zd).clamp(0.25, 5.0);
+            if let Some(p) = ctx.pointer_hover_pos() {
+                zoom_at = Some((p, self.zoom / old));
+            }
+        }
+        let s = self.scale();
         let mut scroll = egui::ScrollArea::both().id_salt(("pages", self.uid)).auto_shrink([false, false]);
+        if let Some((p, k)) = zoom_at
+            && let Some(st) = egui::scroll_area::State::load(ctx, ui.make_persistent_id(egui::Id::new(("pages", self.uid))))
+        {
+            let top = ui.max_rect().min;
+            let off = st.offset();
+            let local = p - top;
+            scroll = scroll.scroll_offset(((off + local) * k - local).max(Vec2::ZERO));
+        }
         if self.scroll_to_caret {
             // Done below with scroll_to_rect, once page rects are known.
             scroll = scroll.animated(false);
@@ -1540,23 +1740,26 @@ impl App {
                             self.ed.set_caret(Pos { path, off }, false);
                         }
                         let (x, yy) = ((pos.x - pr.left()) / s, (pos.y - pr.top()) / s);
-                        if let Some((path, off)) = self.layout.hit(pi, x, yy) {
+                        if let Some(li) = self.layout.hit_line(pi, x, yy) {
                             let extend = resp.dragged() || shift;
-                            self.ed.set_caret(Pos { path, off }, extend);
+                            let off = self.layout.lines[li].offset_at(x);
+                            self.place(li, off, extend);
                             self.goal_x = None;
                             self.blink = Instant::now();
                         }
                     }
                     self.dragging = resp.dragged() || resp.drag_started();
                 }
-                if resp.double_clicked() {
+                if resp.triple_clicked() {
+                    self.select_paragraph();
+                } else if resp.double_clicked() {
                     self.select_word();
                 }
             }
             if resp.drag_stopped() {
                 self.dragging = false;
             }
-            if focused && !self.confirm_close && !self.choose_format && self.page_dlg.is_none() && !self.picker.is_open() {
+            if focused && !self.confirm_close && !self.confirm_lossy && !self.choose_format && self.page_dlg.is_none() && !self.picker.is_open() {
                 self.handle_keys(ctx);
             }
         });
@@ -1605,6 +1808,13 @@ impl App {
         if close {
             ui.memory_mut(|m| m.request_focus(egui::Id::new("document")));
         }
+    }
+
+    fn select_paragraph(&mut self) {
+        let path = self.ed.caret.path.clone();
+        let n = self.ed.doc.para(&path).map(Para::len).unwrap_or(0);
+        self.ed.set_caret(Pos { path: path.clone(), off: 0 }, false);
+        self.ed.set_caret(Pos { path, off: n }, true);
     }
 
     fn select_word(&mut self) {
@@ -1828,7 +2038,7 @@ impl eframe::App for App {
             ui.painter().rect_filled(ui.max_rect(), 0.0, theme::DESK);
             self.pages(ui, &ctx);
         });
-        let current = self.ed.doc.char_styles[self.ed.style_here()].font.clone();
+        let current = self.ed.doc.char_styles[self.ed.style_shown()].font.clone();
         let in_doc = self.doc_fonts();
         if let Some(f) = self.picker.window(&ctx, &mut self.fonts, &current, &in_doc) {
             self.set_font(f);
@@ -1837,6 +2047,7 @@ impl eframe::App for App {
         self.relayout();
 
         self.format_window(&ctx);
+        self.lossy_window(&ctx);
         self.page_window(&ctx);
         if self.confirm_close {
             let what = format!("'{}'을(를) 닫기 전에 저장할까요?", Self::tab_name(&self.ed));
@@ -1865,8 +2076,8 @@ impl eframe::App for App {
                 Some(1) => {
                     self.save(false);
                     self.confirm_close = false;
-                    if self.choose_format {
-                        // A new document: the kind is asked first, then this goes on.
+                    if self.choose_format || self.confirm_lossy {
+                        // Asked first (the kind, or about lost content), then this goes on.
                         self.after_save = self.pending.take();
                     } else if !self.ed.dirty {
                         if let Some(act) = self.pending.take() {

@@ -142,17 +142,22 @@ impl Layout {
 
     /// The paragraph position under a point on a page.
     pub fn hit(&self, page: usize, x: f32, y: f32) -> Option<(ParaPath, usize)> {
-        // Lines whose cell contains x first, then the nearest by y.
-        let mut best: Option<(&LineBox, f32)> = None;
-        for l in self.lines.iter().filter(|l| l.page == page) {
+        self.hit_line(page, x, y).map(|i| (self.lines[i].path.clone(), self.lines[i].offset_at(x)))
+    }
+
+    /// The line under a point on a page: lines whose cell contains x first,
+    /// then the nearest by y.
+    pub fn hit_line(&self, page: usize, x: f32, y: f32) -> Option<usize> {
+        let mut best: Option<(usize, f32)> = None;
+        for (i, l) in self.lines.iter().enumerate().filter(|(_, l)| l.page == page) {
             let inside_x = x >= l.left - 2.0 && x <= l.right + 2.0;
             let dy = if y < l.y { l.y - y } else if y > l.y + l.h { y - l.y - l.h } else { 0.0 };
             let d = dy + if inside_x { 0.0 } else { 10_000.0 };
             if best.is_none_or(|(_, bd)| d < bd) {
-                best = Some((l, d));
+                best = Some((i, d));
             }
         }
-        best.map(|(l, _)| (l.path.clone(), l.offset_at(x)))
+        best.map(|(i, _)| i)
     }
 }
 
