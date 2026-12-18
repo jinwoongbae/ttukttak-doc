@@ -1,8 +1,7 @@
 //! 날짜·시각 넣기: today's date and the time in a few ways.
 
-use eframe::egui::{self, Color32, Rect, Sense, Stroke};
+use eframe::egui::{self, Color32, Sense};
 
-use crate::shared::ui::controls::*;
 use crate::shared::ui::theme;
 
 use super::lib::local_now;

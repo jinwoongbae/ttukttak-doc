@@ -150,7 +150,7 @@ impl FontDb {
     /// The file and face index of a regular face of `name`.
     pub fn file_of(&self, name: &str) -> Option<(PathBuf, u32)> {
         let n = name.trim().to_lowercase();
-        let f = self.faces.iter().filter(|f| f.names.contains(&n)).min_by_key(|f| (f.bold as u8 + f.italic as u8))?;
+        let f = self.faces.iter().filter(|f| f.names.contains(&n)).min_by_key(|f| f.bold as u8 + f.italic as u8)?;
         Some((f.path.clone(), f.index))
     }
 

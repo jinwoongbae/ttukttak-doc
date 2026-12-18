@@ -85,7 +85,7 @@ pub fn show(ctx: &egui::Context, dlg: &mut PageDlg, several: bool) -> Option<boo
                     }
                 });
                 egui::Grid::new("margins").num_columns(4).spacing(egui::vec2(8.0, 6.0)).show(ui, |ui| {
-                    let mut field = |ui: &mut egui::Ui, label: &str, v: &mut f32, max: f32| {
+                    let field = |ui: &mut egui::Ui, label: &str, v: &mut f32, max: f32| {
                         ui.label(egui::RichText::new(label).color(theme::TEXT_DIM));
                         ui.add_sized([64.0, 22.0], egui::DragValue::new(v).range(0.0..=max).speed(0.5).max_decimals(1));
                     };

@@ -1,8 +1,7 @@
 //! 특수 문자: symbols, circled numbers and units to put in.
 
-use eframe::egui::{self, Color32, Rect, Sense, Stroke};
+use eframe::egui::{self, Color32, Sense, Stroke};
 
-use crate::shared::ui::controls::*;
 use crate::shared::ui::theme;
 
 pub const SYMBOL_TABS: [(&str, &str); 6] = [

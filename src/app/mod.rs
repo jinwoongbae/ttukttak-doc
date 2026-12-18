@@ -16,7 +16,7 @@ use eframe::egui::{self, Color32, Event, Key, Pos2, Rect, Sense, Stroke, Texture
 use crate::entities::editor::{Editor, ListKind, Pos};
 use crate::shared::lib::fonts::FontDb;
 use crate::features::font_pick::ui::FontPicker;
-use crate::shared::ui::icons::{self, Icon};
+use crate::shared::ui::icons::Icon;
 use crate::shared::ui::theme;
 use crate::entities::document::layout::{Layout, Layouter};
 use crate::entities::document::model::*;
@@ -25,7 +25,6 @@ use crate::features::hanja::ui::hanja_key_pressed;
 use crate::features::insert_date::ui::date_panel;
 use crate::features::insert_symbol::ui::symbol_panel;
 use crate::features::page_setup::model::*;
-use crate::features::page_setup::ui::page_preview;
 use crate::features::text_color::lib::{hex_list, parse_colors};
 use crate::features::text_color::ui::*;
 use crate::shared::lib::text::trim_num;

@@ -93,6 +93,25 @@ ttukttak-doc --text <문서>                     글자만 출력
 ttukttak-doc --convert <원본> <새 파일>         새 파일의 확장자 형식으로 저장
 ```
 
+## 코드 구조
+
+[Feature-Sliced Design](https://feature-sliced.design)을 따릅니다. 위 레이어는 아래 레이어만 쓰고, 같은 레이어의 기능끼리는 서로 쓰지 않습니다(`cargo test`의 `layers` 시험이 확인).
+
+```
+src/
+  app/        창 전체: 상태, 키보드, 파일, 탭, 도구 모음, 문서 보기, 점검용 실행(checks)
+  widgets/    값만 받아 그리고 누른 일을 돌려주는 덩어리: 상태 표시줄, 탭 막대
+  features/   사용자가 하는 일 하나씩
+              translate, hanja, han_eng_fix, find_replace, page_setup, header_footer,
+              text_color, insert_symbol, insert_date, font_pick, recovery
+  entities/   document (모델, 배치, 그리기, hwp·hwpx·docx·pdf 읽고 쓰기)
+              editor (커서, 고치기, 되돌리기, 목록, 표, 그림, 쪽)
+  shared/     ui (테마, 아이콘, 버튼) · lib (글꼴, xml, 문자 종류, 자판 변환)
+data/         한자·영한 사전 자료
+```
+
+각 기능 안은 `ui`(화면), `model`(문서에 하는 일), `api`(바깥 서비스), `lib`(도움 함수)로 나눕니다.
+
 ## 라이선스
 
 GPL-3.0-or-later. hwp(OLE) 읽기는 cfb(MIT), 압축은 zip·flate2(MIT/Apache-2.0), XML은 quick-xml(MIT), 글자 모양 다듬기는 rustybuzz(MIT), 그리기는 tiny-skia(BSD-3-Clause)를 씁니다. 함께 들어 있는 자료(한자 사전)의 라이선스는 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)에 있습니다.

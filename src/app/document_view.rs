@@ -158,7 +158,7 @@ impl App {
         }
         scroll.show(ui, |ui| {
             let avail = ui.available_width().max(max_w);
-            let (area, resp) = ui.allocate_exact_size(Vec2::new(avail, total_h), Sense::click_and_drag());
+            let (area, _resp) = ui.allocate_exact_size(Vec2::new(avail, total_h), Sense::click_and_drag());
             let resp = ui.interact(area, id, Sense::click_and_drag());
             if resp.clicked() || resp.drag_started() {
                 resp.request_focus();
