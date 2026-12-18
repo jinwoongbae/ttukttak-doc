@@ -3056,6 +3056,13 @@ impl eframe::App for App {
         if self.frames == 5 && self.capture.is_some() && std::env::var("TTDOC_SHOW").as_deref() == Ok("hanja") {
             self.open_hanja();
         }
+        // Checking runs get a made-up key in memory only (never on the
+        // clipboard, where a real window could pick it up), and never save it.
+        if self.frames == 4 && self.capture.is_some()
+            && let Ok(k) = std::env::var("TTDOC_FAKE_KEY")
+        {
+            self.setup().key = k;
+        }
         if self.frames == 5 && self.capture.is_some() && std::env::var("TTDOC_SHOW").as_deref() == Ok("translate") {
             self.open_translate();
         }
