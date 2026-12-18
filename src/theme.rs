@@ -78,6 +78,7 @@ pub fn apply(ctx: &egui::Context, fonts: &FontDb) {
     v.widgets.active.bg_fill = ACCENT_DIM;
     v.widgets.active.weak_bg_fill = ACCENT_DIM;
     v.widgets.open.weak_bg_fill = Color32::from_rgb(56, 61, 70);
+    steady_widgets(&mut v);
     ctx.set_theme(egui::Theme::Dark);
     ctx.set_visuals_of(egui::Theme::Dark, v);
     ctx.all_styles_mut(|s| {
@@ -94,4 +95,55 @@ pub fn apply(ctx: &egui::Context, fonts: &FontDb) {
         s.spacing.interact_size.y = 24.0;
         s.spacing.menu_margin = egui::Margin::same(6);
     });
+}
+
+/// Every widget state gets a 1px border (clear where none shows) and no
+/// grow-on-hover. egui keeps a button's size steady across hover only when
+/// the states agree on these; a button given its own `.stroke(...)` would
+/// otherwise shrink a pixel on hover and make its window jump in size.
+fn steady_widgets(v: &mut Visuals) {
+    for w in [&mut v.widgets.noninteractive, &mut v.widgets.inactive, &mut v.widgets.hovered, &mut v.widgets.active, &mut v.widgets.open] {
+        w.expansion = 0.0;
+        if w.bg_stroke.width != 1.0 {
+            w.bg_stroke = Stroke::new(1.0, if w.bg_stroke.width > 0.0 { w.bg_stroke.color } else { Color32::TRANSPARENT });
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use eframe::egui::{self, Color32, Stroke};
+
+    /// Lays out buttons (plain and with their own colours) and returns their
+    /// sizes, with the pointer resting on the first or away from all.
+    fn sizes(hover: bool) -> Vec<egui::Vec2> {
+        let ctx = egui::Context::default();
+        let mut v = egui::Visuals::dark();
+        v.widgets.hovered.bg_stroke = Stroke::new(1.0, Color32::GRAY);
+        super::steady_widgets(&mut v);
+        ctx.set_visuals_of(egui::Theme::Dark, v);
+        ctx.set_theme(egui::Theme::Dark);
+        let mut out = Vec::new();
+        for frame in 0..3 {
+            let mut input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(400.0, 300.0))), ..Default::default() };
+            if hover && frame > 0 {
+                input.events.push(egui::Event::PointerMoved(egui::pos2(20.0, 20.0)));
+            }
+            out.clear();
+            let _ = ctx.run_ui(input, |ui| {
+                ui.add_space(10.0);
+                ui.horizontal(|ui| {
+                    ui.add_space(10.0);
+                    out.push(ui.add(egui::Button::new("번역").fill(Color32::DARK_GREEN).stroke(Stroke::new(1.0, Color32::GREEN))).rect.size());
+                    out.push(ui.button("취소").rect.size());
+                });
+            });
+        }
+        out
+    }
+
+    #[test]
+    fn buttons_keep_their_size_under_the_pointer() {
+        assert_eq!(sizes(false), sizes(true));
+    }
 }

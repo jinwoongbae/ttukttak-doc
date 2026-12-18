@@ -1825,7 +1825,7 @@ impl App {
         ui.add_space(4.0);
         let show_toggle = self.toolbar_wrap || self.toolbar_overflow;
         ui.horizontal_top(|ui| {
-            let toggle_w = if show_toggle { 136.0 } else { 0.0 };
+            let toggle_w = if show_toggle { 26.0 } else { 0.0 };
             let w = (ui.available_width() - toggle_w).max(100.0);
             ui.allocate_ui_with_layout(egui::vec2(w, 72.0), egui::Layout::left_to_right(egui::Align::Min), |ui| {
                 if self.toolbar_wrap {
@@ -1844,13 +1844,22 @@ impl App {
                 }
             });
             if show_toggle {
-                ui.vertical(|ui| {
-                    ui.add_space(22.0);
-                    let tip = if self.toolbar_wrap { "툴바를 한 줄로 (넘치는 부분은 옆으로 밀어서 봅니다)" } else { "툴바가 창보다 넓습니다. 체크하면 넘치는 버튼을 다음 줄에 펼쳐 보여 줍니다" };
-                    if ui.checkbox(&mut self.toolbar_wrap, egui::RichText::new("툴바 펼쳐 보기").size(12.0).color(theme::TEXT_DIM)).on_hover_text(tip).changed() {
-                        self.toolbar_overflow = false;
-                    }
-                });
+                // A slim arrow at the right end: ⌄ unfolds the hidden buttons, ⌃ folds back to one row.
+                let (r, resp) = ui.allocate_exact_size(egui::vec2(20.0, 66.0), Sense::click());
+                let tip = if self.toolbar_wrap { "툴바 접기: 한 줄로 (넘치는 버튼은 옆으로 밀어서 봅니다)" } else { "툴바 펼쳐 보기: 창에 다 들어가지 않은 버튼을 다음 줄에 보여 줍니다" };
+                let resp = resp.on_hover_text(tip).on_hover_cursor(egui::CursorIcon::PointingHand);
+                let p = ui.painter();
+                if resp.hovered() {
+                    p.rect_filled(r, 4.0, theme::HOVER);
+                }
+                let c = r.center();
+                let (dy, color) = (if self.toolbar_wrap { -3.0 } else { 3.0 }, if resp.hovered() { theme::TEXT } else { theme::TEXT_DIM });
+                p.line_segment([c + egui::vec2(-5.0, -dy), c + egui::vec2(0.0, dy)], Stroke::new(1.8, color));
+                p.line_segment([c + egui::vec2(0.0, dy), c + egui::vec2(5.0, -dy)], Stroke::new(1.8, color));
+                if resp.clicked() {
+                    self.toolbar_wrap = !self.toolbar_wrap;
+                    self.toolbar_overflow = false;
+                }
             }
         });
     }
