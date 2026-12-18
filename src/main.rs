@@ -13,6 +13,7 @@ mod hwpx;
 mod hwpx_write;
 mod icons;
 mod io;
+mod keymap;
 mod layout;
 mod model;
 mod pdf;

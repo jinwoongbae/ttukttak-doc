@@ -505,6 +505,15 @@ impl App {
         }
     }
 
+    fn fix_input_mode(&mut self) {
+        if self.ed.fix_input_mode() {
+            self.after_edit();
+            self.status.clear();
+        } else {
+            self.status = "한/영 고침: 고칠 글자를 고르거나 그 뒤에 커서를 두고 F8을 누르세요".into();
+        }
+    }
+
     fn open_hanja(&mut self) {
         match self.ed.hanja_target() {
             Some(job) => self.pick_hanja(job),
@@ -533,7 +542,7 @@ impl App {
             return;
         };
         // Skipping a word goes letter by letter instead; skipping a letter, on to the next.
-        let more = job.word || self.ed.hanja_next(&at.path, at.off + 1, end).is_some();
+        let more = !job.english && (job.word || self.ed.hanja_next(&at.path, at.off + 1, end).is_some());
         let to_hangul = from.chars().any(|c| crate::hanja::reading(c).is_some());
         let pages = list.len().div_ceil(PER);
         let mut sel = self.hanja_sel.min(list.len() - 1);
@@ -569,6 +578,8 @@ impl App {
         // Below the letter being changed, kept inside the window.
         let below = self.caret_screen().map(|r| r.left_bottom() + Vec2::new(-12.0, 6.0)).unwrap_or(Pos2::new(200.0, 200.0));
         let screen = ctx.content_rect();
+        // English: the Korean word, with its 한자 beside it when it has one.
+        let gloss_of = |c: &str| if job.english { crate::hanja::word_candidates(c).first().map(|h| h.to_string()).unwrap_or_default() } else { crate::hanja::gloss(c) };
         let wide = job.word || list.iter().any(|c| !crate::hanja::gloss(c).is_empty() && crate::hanja::gloss(c).chars().count() > 8);
         let size = Vec2::new(if wide { 300.0 } else { 216.0 }, 64.0 + PER as f32 * 34.0);
         let pos = Pos2::new(below.x.min(screen.right() - size.x - 8.0).max(8.0), if below.y + size.y > screen.bottom() - 8.0 { below.y - size.y - 30.0 } else { below.y });
@@ -578,7 +589,7 @@ impl App {
                 ui.spacing_mut().item_spacing.y = 2.0;
                 ui.horizontal(|ui| {
                     ui.label(egui::RichText::new(&from).size(18.0).strong().color(theme::TEXT));
-                    ui.label(egui::RichText::new(if to_hangul { "한글로" } else { "한자로" }).color(theme::TEXT_DIM));
+                    ui.label(egui::RichText::new(if job.english { "한국어로" } else if to_hangul { "한글로" } else { "한자로" }).color(theme::TEXT_DIM));
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if ui.add(egui::Button::new(egui::RichText::new("✕").color(theme::TEXT_DIM)).frame(false)).on_hover_text("닫기 (Esc)").clicked() {
                             close = true;
@@ -602,13 +613,13 @@ impl App {
                     let fg = if idx == sel { Color32::WHITE } else { theme::TEXT };
                     p.text(r.left_center() + Vec2::new(12.0, 0.0), egui::Align2::CENTER_CENTER, (n + 1).to_string(), egui::FontId::proportional(12.0), if idx == sel { fg } else { theme::TEXT_DIM });
                     let big = p.text(r.left_center() + Vec2::new(28.0, 0.0), egui::Align2::LEFT_CENTER, c, egui::FontId::proportional(22.0), fg);
-                    let gloss = crate::hanja::gloss(c);
+                    let gloss = gloss_of(c);
                     let room = r.right() - big.right() - 12.0;
                     let font = egui::FontId::proportional(13.0);
                     let galley = ui.fonts_mut(|f| f.layout(gloss, font, if idx == sel { fg } else { theme::TEXT_DIM }, f32::INFINITY));
                     let shown = if galley.size().x > room {
                         // Too long: cut, with "…".
-                        let mut g = crate::hanja::gloss(c);
+                        let mut g = gloss_of(c);
                         while !g.is_empty() && ui.fonts_mut(|f| f.layout_no_wrap(format!("{g}…"), egui::FontId::proportional(13.0), Color32::WHITE).size().x) > room {
                             g.pop();
                         }
@@ -631,7 +642,9 @@ impl App {
                         }
                     }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        let (label, tip) = if job.word {
+                        let (label, tip) = if job.english {
+                            ("그대로", "그대로 두기 (Space)")
+                        } else if job.word {
                             ("한 글자씩", "낱말 대신 한 글자씩 바꾸기 (Space)")
                         } else if more {
                             ("건너뛰기", "이 글자는 그대로 두고 다음 글자로 (Space)")
@@ -648,6 +661,25 @@ impl App {
         self.hanja_sel = sel;
         if area.response.clicked_elsewhere() {
             close = true;
+        }
+        if job.english && (chosen.is_some() || skip) {
+            // The Korean goes in; if it has 한자, those are offered next.
+            close = true;
+            if let Some(c) = &chosen {
+                self.ed.replace_text(at, job.len, c);
+                self.after_edit();
+                let n = c.chars().count();
+                let list: Vec<String> = crate::hanja::word_candidates(c).into_iter().map(String::from).collect();
+                if !list.is_empty() {
+                    self.pick_hanja(crate::editor::HanjaJob { at: at.clone(), len: n, list, end: at.off + n, word: true, english: false });
+                    close = false;
+                }
+            }
+            if close {
+                self.hanja_pick = None;
+                self.want_focus = true;
+            }
+            return;
         }
         if chosen.is_some() || skip {
             let mut next_from = at.off + if job.word && chosen.is_none() { 0 } else { 1 };
@@ -1271,6 +1303,7 @@ impl App {
                 self.status.clear();
             }
             Key::F9 => self.open_hanja(),
+            Key::F8 => self.fix_input_mode(),
             Key::B if cmd => self.toggle(|s| &mut s.bold),
             Key::I if cmd => self.toggle(|s| &mut s.italic),
             Key::U if cmd => self.toggle(|s| &mut s.underline),
@@ -1866,8 +1899,11 @@ impl App {
         if tool_button(ui, Icon::PageBreak, "쪽 나눔", "쪽 나누기: 여기서 다음 쪽으로 넘기기 (Ctrl+Enter)").clicked() {
             self.page_break();
         }
-        if tool_button(ui, Icon::Hanja, "한자", "한자로 바꾸기 (한자 키, F9): 커서 앞 글자(또는 고른 한 글자)를 한자로, 한자는 한글로").clicked() {
+        if tool_button(ui, Icon::Hanja, "한자", "한자로 바꾸기 (한자 키, F9)\n커서 앞 낱말·글자(또는 고른 글자)를 한자로, 한자는 한글로.\n영어 낱말은 한국어 낱말로 바꾼 뒤 한자로.").clicked() {
             self.open_hanja();
+        }
+        if tool_button(ui, Icon::HanEng, "한/영", "한/영 고침 (F8): 한/영을 잘못 놓고 친 글자를 고칩니다\neogkr → 대학, ㅗ디ㅣㅐ → hello").clicked() {
+            self.fix_input_mode();
         }
         let resp = tool_button(ui, Icon::Symbol, "기호", "특수 문자: 기호, 원 숫자, 단위 넣기");
         egui::Popup::from_toggle_button_response(&resp).id(egui::Id::new("symbols")).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {

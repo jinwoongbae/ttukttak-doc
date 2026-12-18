@@ -1443,6 +1443,25 @@ mod tests {
     }
 
     #[test]
+    fn english_and_wrong_mode_before_the_caret() {
+        // An English word: Korean words for it.
+        let mut e = ed("우리 school");
+        let j = e.hanja_target().unwrap();
+        assert!(j.english);
+        assert_eq!((j.at.off, j.len, j.list[0].as_str()), (3, 6, "학교"));
+        // Keys typed in English mode: the Hangul they make.
+        let mut e = ed("우리 eogkr");
+        let j = e.hanja_target().unwrap();
+        assert_eq!(j.list, vec!["대학"]);
+        // 한/영 고침, both ways.
+        assert!(e.fix_input_mode());
+        assert_eq!(text(&e), "우리 대학\n");
+        let mut e = ed("ㅗ디ㅣㅐ");
+        assert!(e.fix_input_mode());
+        assert_eq!(text(&e), "hello\n");
+    }
+
+    #[test]
     fn hanja_goes_through_the_selected_letters() {
         let mut e = ed("우리 대학");
         let p = e.caret.path.clone();

@@ -48,8 +48,14 @@ PC에 없는 글꼴은 비슷한 글꼴로 대신합니다. 함초롬바탕·한
 - 커서 바로 앞이 사전에 있는 낱말이면 낱말째 바꿉니다(대학 → 大學). "한 글자씩"(Space)을 누르면 글자마다 바꿉니다.
 - 글자를 끌어서 고르고 누르면, 고른 것이 낱말이면 통째로, 아니면 앞 글자부터 하나씩 바꿉니다.
 - 한자에서 누르면 한글로 돌아갑니다.
+- 영어 낱말에서 누르면 한국어 낱말 후보가 뜨고(school → 학교), 고르면 이어서 한자 후보가 뜹니다(學校).
+- 한/영을 잘못 놓고 친 글자도 후보로 나옵니다(eogkr → 대학).
 
-자료는 libhangul의 한자 사전(BSD-3-Clause)과 Unicode의 Unihan에서 만든 `src/hanja.txt`, `src/hanja_words.txt.gz`입니다. 라이선스: [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md). 다시 만들려면 `python scripts/make_hanja.py Unihan.zip hanja.txt`.
+### 한/영 고침
+
+F8(또는 툴바의 "한/영")을 누르면 커서 앞 낱말이나 고른 글자를 반대 자판으로 고칩니다(eogkr ↔ 대학, ㅗ디ㅣㅐ ↔ hello). 두벌식 자판 기준입니다.
+
+자료는 libhangul의 한자 사전(BSD-3-Clause)과 Unicode의 Unihan에서 만든 `src/hanja.txt`, `src/hanja_words.txt.gz`, kengdic(LGPL 2.0 이상)에서 만든 `src/en_ko.txt.gz`입니다. 라이선스: [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md). 다시 만들려면 `python scripts/make_hanja.py Unihan.zip hanja.txt`, `python scripts/make_english.py kengdic.tsv`.
 
 ## 배포용 묶음 만들기
 

@@ -8,6 +8,7 @@ use std::sync::OnceLock;
 
 const LETTERS: &str = include_str!("hanja.txt");
 const WORDS: &[u8] = include_bytes!("hanja_words.txt.gz");
+const ENGLISH: &[u8] = include_bytes!("en_ko.txt.gz");
 
 struct Letters {
     hanja: HashMap<char, Vec<char>>,
@@ -62,11 +63,40 @@ fn words() -> &'static Words {
     })
 }
 
-/// Starts reading the word table, so the first 한자 key press is quick.
+fn english() -> &'static HashMap<&'static str, Vec<&'static str>> {
+    static T: OnceLock<HashMap<&'static str, Vec<&'static str>>> = OnceLock::new();
+    T.get_or_init(|| {
+        let mut text = String::new();
+        let _ = flate2::read::GzDecoder::new(ENGLISH).read_to_string(&mut text);
+        let text: &'static str = Box::leak(text.into_boxed_str());
+        text.lines().filter_map(|l| l.split_once('\t')).map(|(en, ko)| (en, ko.split('\t').collect())).collect()
+    })
+}
+
+/// Korean words for an English word or phrase, best first (from kengdic).
+pub fn english_candidates(w: &str) -> Vec<&'static str> {
+    let w = w.trim().to_lowercase();
+    let t = english();
+    if let Some(v) = t.get(w.as_str()) {
+        return v.clone();
+    }
+    // Plurals and the like: books → book, studies → study.
+    for (cut, add) in [("ies", "y"), ("es", ""), ("s", ""), ("ed", ""), ("ing", "")] {
+        if let Some(stem) = w.strip_suffix(cut)
+            && let Some(v) = t.get(format!("{stem}{add}").as_str())
+        {
+            return v.clone();
+        }
+    }
+    Vec::new()
+}
+
+/// Starts reading the tables, so the first 한자 key press is quick.
 pub fn warm_up() {
     std::thread::spawn(|| {
         letters();
         words();
+        english();
     });
 }
 
@@ -112,6 +142,13 @@ mod tests {
         assert_eq!(super::candidates('學'), &['학']);
         assert!(super::candidates('a').is_empty());
         assert_eq!(super::meaning('學'), Some("배울 학"));
+    }
+
+    #[test]
+    fn english_words() {
+        assert_eq!(super::english_candidates("school")[0], "학교");
+        assert_eq!(super::english_candidates("Universities")[0], "대학");
+        assert!(super::english_candidates("eogkr").is_empty());
     }
 
     #[test]

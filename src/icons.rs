@@ -36,6 +36,7 @@ pub enum Icon {
     Recent,
     HeaderFooter,
     Hanja,
+    HanEng,
 }
 
 /// Paint `icon` inside `r` (designed on a 24x24 grid). `accent` colours details.
@@ -154,6 +155,11 @@ pub fn paint(p: &Painter, r: Rect, icon: Icon, color: Color32, accent: Color32) 
         }
         Icon::Hanja => {
             p.text(at(12.0, 12.5), eframe::egui::Align2::CENTER_CENTER, "漢", eframe::egui::FontId::proportional(16.0 * s), color);
+        }
+        Icon::HanEng => {
+            p.text(at(8.0, 10.0), eframe::egui::Align2::CENTER_CENTER, "가", eframe::egui::FontId::proportional(11.0 * s), color);
+            p.text(at(16.5, 15.5), eframe::egui::Align2::CENTER_CENTER, "A", eframe::egui::FontId::proportional(11.0 * s), color);
+            p.line_segment([at(17.0, 5.0), at(7.0, 20.0)], eframe::egui::Stroke::new(1.2 * s, color));
         }
         Icon::AlignLeft => bars([(4.0, 20.0), (4.0, 14.0), (4.0, 18.0), (4.0, 12.0)]),
         Icon::AlignCenter => bars([(4.0, 20.0), (7.0, 17.0), (5.0, 19.0), (8.0, 16.0)]),

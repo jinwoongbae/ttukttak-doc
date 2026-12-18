@@ -15,6 +15,64 @@ pub struct HanjaJob {
     pub end: usize,
     /// A whole word (else one letter).
     pub word: bool,
+    /// English (or keys typed in the wrong mode) into Korean.
+    pub english: bool,
+}
+
+impl Editor {
+    /// The letters 한/영 고침 and English lookups work on: the selection (in
+    /// one paragraph), or the run before the caret of English letters, or of
+    /// Hangul, whichever comes right before it.
+    pub fn run_before_caret(&mut self, english_only: bool) -> Option<(Pos, String)> {
+        if let Some((a, b)) = self.selection() {
+            if a.path != b.path {
+                return None;
+            }
+            let text: String = self.doc.para(&a.path)?.plain_text().chars().skip(a.off).take(b.off - a.off).collect();
+            return Some((a, text));
+        }
+        let chars: Vec<char> = self.doc.para(&self.caret.path)?.plain_text().chars().collect();
+        let off = self.caret.off.min(chars.len());
+        let last = *chars.get(off.checked_sub(1)?)?;
+        let same: fn(char) -> bool = if last.is_ascii_alphabetic() || last == '\'' {
+            |c| c.is_ascii_alphabetic() || c == '\''
+        } else if !english_only && crate::keymap::is_hangul(last) {
+            crate::keymap::is_hangul
+        } else {
+            return None;
+        };
+        let start = (0..off).rev().take_while(|&i| same(chars[i])).last()?;
+        Some((Pos { path: self.caret.path.clone(), off: start }, chars[start..off].iter().collect()))
+    }
+
+    /// 한/영 고침: the selection, or the word before the caret, typed in the
+    /// wrong input mode, becomes what was meant. Whether anything changed.
+    pub fn fix_input_mode(&mut self) -> bool {
+        let Some((at, text)) = self.run_before_caret(false) else { return false };
+        let fixed = crate::keymap::fix(&text);
+        if fixed == text {
+            return false;
+        }
+        self.replace_text(&at, text.chars().count(), &fixed);
+        true
+    }
+
+    /// English before the caret (or selected), as a 한자 변환 step: the Korean
+    /// it was meant to be if typed in the wrong mode, and Korean words for it.
+    fn english_job(&mut self) -> Option<HanjaJob> {
+        let (at, text) = self.run_before_caret(true)?;
+        if !text.chars().all(|c| c.is_ascii_alphabetic() || c == ' ' || c == '\'' || c == '-') || !text.chars().any(|c| c.is_ascii_alphabetic()) {
+            return None;
+        }
+        let mut list: Vec<String> = crate::hanja::english_candidates(&text).into_iter().map(String::from).collect();
+        let typed = crate::keymap::keys_to_hangul(&text);
+        if crate::keymap::whole_syllables(&typed.replace(' ', "")) && !list.contains(&typed) {
+            // Keys that make real Hangul and no English word: most likely the wrong mode.
+            if list.is_empty() { list.insert(0, typed) } else { list.push(typed) }
+        }
+        let len = text.chars().count();
+        (!list.is_empty()).then(|| HanjaJob { end: at.off + len, at, len, list, word: true, english: true })
+    }
 }
 
 pub const LIST_HANG: f32 = 18.0;
@@ -501,6 +559,9 @@ impl Editor {
     /// - nothing selected: the longest word just before the caret, or else
     ///   the letter before it.
     pub fn hanja_target(&mut self) -> Option<HanjaJob> {
+        if let Some(job) = self.english_job() {
+            return Some(job);
+        }
         if let Some((a, b)) = self.selection() {
             if a.path != b.path {
                 return None;
@@ -510,7 +571,7 @@ impl Editor {
             if b.off - a.off >= 2 {
                 let list = crate::hanja::word_candidates(&word);
                 if !list.is_empty() {
-                    return Some(HanjaJob { at: a.clone(), len: b.off - a.off, list: list.into_iter().map(String::from).collect(), end: b.off, word: true });
+                    return Some(HanjaJob { at: a.clone(), len: b.off - a.off, list: list.into_iter().map(String::from).collect(), end: b.off, word: true, english: false });
                 }
             }
             return self.hanja_next(&a.path, a.off, b.off);
@@ -522,7 +583,7 @@ impl Editor {
             let word: String = text[off - n..off].iter().collect();
             let list = crate::hanja::word_candidates(&word);
             if !list.is_empty() {
-                return Some(HanjaJob { at: Pos { path, off: off - n }, len: n, list: list.into_iter().map(String::from).collect(), end: off, word: true });
+                return Some(HanjaJob { at: Pos { path, off: off - n }, len: n, list: list.into_iter().map(String::from).collect(), end: off, word: true, english: false });
             }
         }
         self.hanja_next(&path, off.checked_sub(1)?, off)
@@ -533,7 +594,7 @@ impl Editor {
         let text = self.doc.para(path)?.plain_text();
         text.chars().enumerate().skip(from).take(to.saturating_sub(from)).find_map(|(i, c)| {
             let list = crate::hanja::candidates(c);
-            (!list.is_empty()).then(|| HanjaJob { at: Pos { path: path.clone(), off: i }, len: 1, list: list.iter().map(|c| c.to_string()).collect(), end: to, word: false })
+            (!list.is_empty()).then(|| HanjaJob { at: Pos { path: path.clone(), off: i }, len: 1, list: list.iter().map(|c| c.to_string()).collect(), end: to, word: false, english: false })
         })
     }
 
