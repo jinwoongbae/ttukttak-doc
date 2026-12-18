@@ -1824,44 +1824,48 @@ impl App {
     fn toolbar(&mut self, ui: &mut egui::Ui) {
         ui.add_space(4.0);
         let show_toggle = self.toolbar_wrap || self.toolbar_overflow;
-        ui.horizontal_top(|ui| {
-            let toggle_w = if show_toggle { 26.0 } else { 0.0 };
-            let w = (ui.available_width() - toggle_w).max(100.0);
-            ui.allocate_ui_with_layout(egui::vec2(w, 72.0), egui::Layout::left_to_right(egui::Align::Min), |ui| {
-                if self.toolbar_wrap {
-                    ui.horizontal_wrapped(|ui| {
-                        ui.spacing_mut().item_spacing = egui::vec2(2.0, 4.0);
-                        self.toolbar_groups(ui);
-                    });
-                } else {
-                    let out = egui::ScrollArea::horizontal().scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden).show(ui, |ui| {
-                        ui.horizontal(|ui| {
-                            ui.spacing_mut().item_spacing.x = 2.0;
-                            self.toolbar_groups(ui);
-                        });
-                    });
-                    self.toolbar_overflow = out.content_size.x > out.inner_rect.width() + 1.0;
-                }
+        // The arrow sits at a fixed place at the right end, worked out from the
+        // panel alone (not from the buttons, whose width is unknown the first
+        // frame), so it never moves; its place is kept even when hidden.
+        let full = ui.available_rect_before_wrap();
+        let arrow = Rect::from_min_size(egui::pos2(full.right() - 22.0, full.top()), egui::vec2(20.0, 66.0));
+        let area = Rect::from_min_max(full.min, egui::pos2(full.right() - 26.0, full.bottom()));
+        let mut bar = ui.new_child(egui::UiBuilder::new().max_rect(area).layout(egui::Layout::left_to_right(egui::Align::Min)));
+        bar.set_clip_rect(area.intersect(ui.clip_rect()));
+        if self.toolbar_wrap {
+            bar.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = egui::vec2(2.0, 4.0);
+                self.toolbar_groups(ui);
             });
-            if show_toggle {
-                // A slim arrow at the right end: ⌄ unfolds the hidden buttons, ⌃ folds back to one row.
-                let (r, resp) = ui.allocate_exact_size(egui::vec2(20.0, 66.0), Sense::click());
-                let tip = if self.toolbar_wrap { "툴바 접기: 한 줄로 (넘치는 버튼은 옆으로 밀어서 봅니다)" } else { "툴바 펼쳐 보기: 창에 다 들어가지 않은 버튼을 다음 줄에 보여 줍니다" };
-                let resp = resp.on_hover_text(tip).on_hover_cursor(egui::CursorIcon::PointingHand);
-                let p = ui.painter();
-                if resp.hovered() {
-                    p.rect_filled(r, 4.0, theme::HOVER);
-                }
-                let c = r.center();
-                let (dy, color) = (if self.toolbar_wrap { -3.0 } else { 3.0 }, if resp.hovered() { theme::TEXT } else { theme::TEXT_DIM });
-                p.line_segment([c + egui::vec2(-5.0, -dy), c + egui::vec2(0.0, dy)], Stroke::new(1.8, color));
-                p.line_segment([c + egui::vec2(0.0, dy), c + egui::vec2(5.0, -dy)], Stroke::new(1.8, color));
-                if resp.clicked() {
-                    self.toolbar_wrap = !self.toolbar_wrap;
-                    self.toolbar_overflow = false;
-                }
+        } else {
+            let out = egui::ScrollArea::horizontal().max_width(area.width()).scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden).show(&mut bar, |ui| {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 2.0;
+                    self.toolbar_groups(ui);
+                });
+            });
+            self.toolbar_overflow = out.content_size.x > out.inner_rect.width() + 1.0;
+        }
+        let bottom = bar.min_rect().bottom().max(arrow.bottom());
+        ui.advance_cursor_after_rect(Rect::from_min_max(full.min, egui::pos2(full.right(), bottom)));
+        if show_toggle {
+            // ⌄ unfolds the hidden buttons, ⌃ folds back to one row.
+            let resp = ui.interact(arrow, egui::Id::new("toolbar-arrow"), Sense::click());
+            let tip = if self.toolbar_wrap { "툴바 접기: 한 줄로 (넘치는 버튼은 옆으로 밀어서 봅니다)" } else { "툴바 펼쳐 보기: 창에 다 들어가지 않은 버튼을 다음 줄에 보여 줍니다" };
+            let resp = resp.on_hover_text(tip).on_hover_cursor(egui::CursorIcon::PointingHand);
+            let p = ui.painter();
+            if resp.hovered() {
+                p.rect_filled(arrow, 4.0, theme::HOVER);
             }
-        });
+            let c = arrow.center();
+            let (dy, color) = (if self.toolbar_wrap { -3.0 } else { 3.0 }, if resp.hovered() { theme::TEXT } else { theme::TEXT_DIM });
+            p.line_segment([c + egui::vec2(-5.0, -dy), c + egui::vec2(0.0, dy)], Stroke::new(1.8, color));
+            p.line_segment([c + egui::vec2(0.0, dy), c + egui::vec2(5.0, -dy)], Stroke::new(1.8, color));
+            if resp.clicked() {
+                self.toolbar_wrap = !self.toolbar_wrap;
+                self.toolbar_overflow = false;
+            }
+        }
     }
 
     fn toolbar_groups(&mut self, ui: &mut egui::Ui) {
@@ -2886,6 +2890,7 @@ impl eframe::App for App {
             match std::env::var("TTDOC_SHOW").as_deref() {
                 Ok("fontwin") => self.picker.open_window(),
                 Ok("wrap") => self.toolbar_wrap = true,
+                Ok("onerow") => self.toolbar_wrap = false,
                 Ok("fontmenu") => egui::Popup::open_id(&ctx, egui::Id::new("font-menu")),
                 Ok("confirm") => {
                     self.ed.insert("고친 내용");
@@ -3108,8 +3113,14 @@ fn group(ui: &mut egui::Ui, title: &str, add: impl FnOnce(&mut egui::Ui)) {
     {
         ui.end_row();
     }
+    let known = ui.data(|d| d.get_temp::<f32>(id)).is_some();
     let w = group_body(ui, title, add);
     ui.data_mut(|d| d.insert_temp(id, w));
+    if !known {
+        // Width not known yet: this frame's rows may be wrong, so draw it again
+        // before anything shows.
+        ui.ctx().request_discard("toolbar group measured");
+    }
 }
 
 /// Draws a group; how wide it came out, with its divider.
