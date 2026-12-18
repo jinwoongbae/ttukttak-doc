@@ -29,6 +29,12 @@ pub enum Icon {
     Symbol,
     Date,
     PageSetup,
+    Bullets,
+    Numbering,
+    Painter,
+    ClearFormat,
+    Recent,
+    HeaderFooter,
 }
 
 /// Paint `icon` inside `r` (designed on a 24x24 grid). `accent` colours details.
@@ -109,6 +115,41 @@ pub fn paint(p: &Painter, r: Rect, icon: Icon, color: Color32, accent: Color32) 
         Icon::Find => {
             p.circle_stroke(at(10.0, 10.0), 6.0 * s, st);
             line(at(14.5, 14.5), at(20.5, 20.5), Stroke::new(2.4 * s, accent));
+        }
+        Icon::Bullets | Icon::Numbering => {
+            for (i, y) in [6.0f32, 12.0, 18.0].into_iter().enumerate() {
+                line(at(10.0, y), at(21.0, y), st);
+                if icon == Icon::Bullets {
+                    p.circle_filled(at(5.0, y), 1.7 * s, accent);
+                } else {
+                    p.text(at(5.0, y), eframe::egui::Align2::CENTER_CENTER, format!("{}", i + 1), eframe::egui::FontId::proportional(7.0 * s), accent);
+                }
+            }
+        }
+        Icon::Painter => {
+            // A paint roller.
+            p.rect_stroke(Rect::from_min_max(at(4.0, 3.0), at(18.0, 9.0)), 2.0 * s, st, StrokeKind::Middle);
+            p.rect_filled(Rect::from_min_max(at(5.5, 4.5), at(16.5, 7.5)), 1.0 * s, accent.gamma_multiply(0.7));
+            poly(&[(18.0, 6.0), (21.0, 6.0), (21.0, 12.0), (12.0, 12.0), (12.0, 15.0)], false, st);
+            line(at(12.0, 15.0), at(12.0, 21.0), Stroke::new(2.6 * s, color));
+        }
+        Icon::ClearFormat => {
+            p.text(at(10.0, 11.0), eframe::egui::Align2::CENTER_CENTER, "가", eframe::egui::FontId::proportional(13.0 * s), color);
+            let k = Stroke::new(st.width, accent);
+            line(at(14.0, 15.0), at(21.0, 22.0), k);
+            line(at(21.0, 15.0), at(14.0, 22.0), k);
+        }
+        Icon::Recent => {
+            p.circle_stroke(at(12.0, 12.0), 8.0 * s, st);
+            line(at(12.0, 12.0), at(12.0, 7.0), st);
+            line(at(12.0, 12.0), at(16.0, 14.0), Stroke::new(st.width, accent));
+        }
+        Icon::HeaderFooter => {
+            page();
+            line(at(8.0, 6.0), at(13.0, 6.0), Stroke::new(st.width, accent));
+            line(at(8.0, 18.0), at(17.0, 18.0), Stroke::new(st.width, accent));
+            line(at(8.0, 11.0), at(17.0, 11.0), thin);
+            line(at(8.0, 14.0), at(15.0, 14.0), thin);
         }
         Icon::AlignLeft => bars([(4.0, 20.0), (4.0, 14.0), (4.0, 18.0), (4.0, 12.0)]),
         Icon::AlignCenter => bars([(4.0, 20.0), (7.0, 17.0), (5.0, 19.0), (8.0, 16.0)]),

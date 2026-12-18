@@ -15,6 +15,7 @@ mod io;
 mod layout;
 mod model;
 mod pdf;
+mod recovery;
 mod render;
 mod theme;
 mod xml;

@@ -2,6 +2,10 @@
 
 use crate::model::*;
 
+#[path = "editor_more.rs"]
+mod more;
+pub use more::*;
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Pos {
     pub path: ParaPath,
@@ -598,7 +602,7 @@ impl Editor {
     pub fn newline(&mut self) {
         self.begin(false);
         self.delete_selection_inner();
-        if !self.paragraph_above_table() {
+        if !self.paragraph_above_table() && !self.list_enter() {
             self.split_here();
         }
         self.changed();
@@ -1182,6 +1186,13 @@ impl Editor {
             && d.images.starts_with(&c.images)
     }
 
+    /// A document that has never been saved anywhere (a recovered copy):
+    /// changed, whatever is done to it, until saved.
+    pub fn mark_unsaved(&mut self) {
+        self.clean = Document::default();
+        self.dirty = true;
+    }
+
     /// Marks the document as saved.
     pub fn saved(&mut self) {
         self.clean = self.doc.clone();
@@ -1401,6 +1412,83 @@ mod tests {
 
     fn text(e: &Editor) -> String {
         e.doc.plain_text()
+    }
+
+    #[test]
+    fn lists_continue_and_end_with_enter() {
+        let mut e = ed("사과");
+        e.toggle_list(ListKind::Number);
+        assert_eq!(text(&e), "1. 사과\n");
+        assert_eq!(e.caret.off, 5);
+        e.newline();
+        e.insert("배");
+        assert_eq!(text(&e), "1. 사과\n2. 배\n");
+        e.newline();
+        e.newline(); // an empty item ends the list
+        e.insert("끝");
+        assert_eq!(text(&e), "1. 사과\n2. 배\n끝\n");
+        // A new item in the middle renumbers the rest.
+        e.caret = Pos { path: ParaPath(vec![0, 0]), off: 5 };
+        e.newline();
+        e.insert("귤");
+        assert_eq!(text(&e), "1. 사과\n2. 귤\n3. 배\n끝\n");
+        // Toggling again takes the marks off.
+        e.select_all();
+        e.caret = Pos { path: ParaPath(vec![0, 2]), off: 4 };
+        e.toggle_list(ListKind::Number);
+        assert_eq!(text(&e), "사과\n귤\n배\n끝\n");
+        let mut b = ed("점");
+        b.toggle_list(ListKind::Bullet);
+        b.newline();
+        assert_eq!(text(&b), "• 점\n• \n");
+    }
+
+    #[test]
+    fn para_kinds_clear_format_and_find_prev() {
+        let mut e = ed("제목\n본문 본문");
+        e.caret = Pos { path: ParaPath(vec![0, 0]), off: 1 };
+        e.set_para_kind(1);
+        assert_eq!(e.para_kind_here(), Some(1));
+        e.anchor = Some(Pos { path: ParaPath(vec![0, 0]), off: 0 });
+        e.caret.off = 2;
+        e.clear_format();
+        assert_eq!(e.para_kind_here(), Some(0));
+        e.caret = Pos { path: ParaPath(vec![0, 1]), off: 5 };
+        e.anchor = None;
+        assert!(e.find_prev("본문"));
+        assert_eq!(e.selection().map(|(a, _)| a.off), Some(3));
+        assert!(e.find_prev("본문"));
+        assert_eq!(e.selection().map(|(a, _)| a.off), Some(0));
+        assert!(e.find_prev("본문"), "wraps around");
+        assert_eq!(e.selection().map(|(a, _)| a.off), Some(3));
+    }
+
+    #[test]
+    fn merge_and_split_cells() {
+        let mut e = Editor::new(Document::blank());
+        e.insert_table(2, 2);
+        e.insert("가");
+        assert!(e.next_cell(false));
+        e.insert("나");
+        let tp = e.caret.path.0[..2].to_vec();
+        let first = Pos { path: ParaPath([tp.clone(), vec![0, 0]].concat()), off: 0 };
+        e.anchor = Some(first);
+        assert!(e.merge_cells());
+        let t = match &e.doc.sections[0].blocks[1] { Block::Table(t) => t.clone(), _ => panic!() };
+        assert_eq!((t.cells.len(), t.cells[0].cols), (3, 2));
+        assert!(e.doc.plain_text().contains("가") && e.doc.plain_text().contains("나"));
+        assert!(e.split_cell());
+        let t = match &e.doc.sections[0].blocks[1] { Block::Table(t) => t.clone(), _ => panic!() };
+        assert_eq!(t.cells.len(), 4);
+    }
+
+    #[test]
+    fn header_footer_and_letter_count() {
+        let mut e = ed("x");
+        e.set_header_footer("회사 문서", "", PageNumPos::BottomCenter);
+        assert_eq!(e.header_footer(), ("회사 문서".into(), String::new(), PageNumPos::BottomCenter));
+        assert!(e.dirty);
+        assert_eq!(count_letters("가 나\n다"), (4, 3));
     }
 
     /// Typed text undoes word by word, and typing and deleting are separate steps.

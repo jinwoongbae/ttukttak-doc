@@ -5,7 +5,7 @@ use std::time::Instant;
 
 use eframe::egui::{self, Color32, Event, Key, Pos2, Rect, Sense, Stroke, TextureHandle, Vec2};
 
-use crate::editor::{Editor, Pos};
+use crate::editor::{Editor, ListKind, Pos};
 use crate::fonts::FontDb;
 use crate::fontpick::FontPicker;
 use crate::icons::{self, Icon};
@@ -66,6 +66,21 @@ pub struct App {
     view_h: f32,
     /// Asking before overwriting a file with things the program drops.
     confirm_lossy: bool,
+    /// 모양 복사: the style picked up, until it is put on the next selection.
+    painter: Option<CharStyle>,
+    /// Files opened or saved lately, newest first.
+    recent_files: Vec<PathBuf>,
+    /// The 머리말·꼬리말 window: header, footer, page number place.
+    hf_dlg: Option<(String, String, PageNumPos)>,
+    /// Letter count for the status bar, kept until the text or selection changes.
+    count_cache: (u64, Option<(Pos, Pos)>, String),
+    /// A picture being resized by its handle: where it is, its shape, whether a move happened yet.
+    pic_drag: Option<(ParaPath, usize, f32, bool)>,
+    /// This run's number, for its recovery copies, and when they were last written.
+    session: u64,
+    last_autosave: Instant,
+    /// Recovery copies left by a run that did not end cleanly, to offer back.
+    recover: Vec<(PathBuf, Option<PathBuf>)>,
     dragging: bool,
     confirm_close: bool,
     /// What to do once the "save first?" question is answered.
@@ -114,6 +129,13 @@ pub struct App {
     next_uid: u64,
 }
 
+impl Drop for App {
+    fn drop(&mut self) {
+        // A clean end: this run's recovery copies are not needed.
+        crate::recovery::remove_session(self.session);
+    }
+}
+
 impl App {
     pub fn new(cc: &eframe::CreationContext, path: Option<PathBuf>) -> App {
         let fonts = FontDb::system();
@@ -153,6 +175,14 @@ impl App {
             clip: None,
             view_h: 600.0,
             confirm_lossy: false,
+            painter: None,
+            recent_files: cc.storage.and_then(|st| st.get_string("recent_files")).map(|v| v.split('\u{1f}').filter(|x| !x.is_empty()).map(PathBuf::from).collect()).unwrap_or_default(),
+            hf_dlg: None,
+            count_cache: (u64::MAX, None, String::new()),
+            pic_drag: None,
+            session: crate::recovery::session(),
+            last_autosave: Instant::now(),
+            recover: crate::recovery::leftovers(),
             dragging: false,
             confirm_close: false,
             pending: None,
@@ -304,6 +334,7 @@ impl App {
     }
 
     fn close_now(&mut self) {
+        crate::recovery::remove(self.session, self.uid);
         self.preedit.clear();
         if self.tabs.len() == 1 {
             // The last tab becomes an empty document instead.
@@ -319,6 +350,191 @@ impl App {
         if let Some(t) = self.tabs[self.cur].take() {
             self.unstash(t);
         }
+    }
+
+    fn remember_file(&mut self, p: &std::path::Path) {
+        let p = std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+        let p = PathBuf::from(p.to_string_lossy().trim_start_matches(r"\\?\").to_string());
+        self.recent_files.retain(|q| q != &p);
+        self.recent_files.insert(0, p);
+        self.recent_files.truncate(12);
+    }
+
+    /// Writes recovery copies of documents with unsaved changes, every so often.
+    fn autosave(&mut self) {
+        if self.last_autosave.elapsed() < crate::recovery::EVERY {
+            return;
+        }
+        self.last_autosave = Instant::now();
+        let mut docs: Vec<(&Editor, u64)> = vec![(&self.ed, self.uid)];
+        for t in self.tabs.iter().flatten() {
+            docs.push((&t.ed, t.uid));
+        }
+        for (ed, uid) in docs {
+            if ed.dirty {
+                let _ = crate::recovery::write(&ed.doc, self.session, uid);
+            } else {
+                crate::recovery::remove(self.session, uid);
+            }
+        }
+    }
+
+    /// "Recover the documents left unsaved last time?"
+    fn recover_window(&mut self, ctx: &egui::Context) {
+        if self.recover.is_empty() {
+            return;
+        }
+        let mut answer = None;
+        egui::Modal::new(egui::Id::new("recover")).frame(egui::Frame::new().fill(theme::PANEL).stroke(Stroke::new(1.0, theme::BORDER)).corner_radius(12).inner_margin(20)).show(ctx, |ui| {
+            ui.set_width(400.0);
+            ui.label(egui::RichText::new("저장하지 못한 문서가 있습니다").heading().color(theme::TEXT));
+            ui.add_space(4.0);
+            ui.label(egui::RichText::new("지난번에 뚝딱문서가 저장하지 않은 채 꺼졌습니다. 그때 고치던 문서를 되살릴 수 있습니다.").color(theme::TEXT_DIM));
+            ui.add_space(6.0);
+            for (_, from) in &self.recover {
+                let name = from.as_ref().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "새 문서".into());
+                ui.label(egui::RichText::new(format!("• {name}")).color(theme::TEXT));
+            }
+            ui.add_space(10.0);
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui.add(egui::Button::new("나중에").min_size(egui::vec2(72.0, 30.0))).clicked() {
+                    answer = Some(0);
+                }
+                if ui.add(egui::Button::new("버리기").min_size(egui::vec2(72.0, 30.0))).clicked() {
+                    answer = Some(2);
+                }
+                if ui.add(egui::Button::new(egui::RichText::new("되살리기").color(Color32::WHITE).strong()).fill(theme::ACCENT_DIM).stroke(Stroke::new(1.0, theme::ACCENT)).min_size(egui::vec2(96.0, 30.0))).clicked() {
+                    answer = Some(1);
+                }
+            });
+        });
+        match answer {
+            Some(1) => {
+                for (copy, from) in std::mem::take(&mut self.recover) {
+                    match crate::io::open(&copy) {
+                        Ok(mut d) => {
+                            // Saving goes where the user says, never over the copy.
+                            d.path = None;
+                            d.format = from.as_deref().and_then(Format::from_path);
+                            let name = from.as_ref().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "새 문서".into());
+                            let status = format!("되살린 문서입니다 (원래: {name}). 저장해 두세요");
+                            if self.ed.doc.path.is_none() && !self.ed.dirty && self.tabs.len() == 1 {
+                                self.ed = Editor::new(d);
+                                self.status = status;
+                                self.reset_view();
+                            } else {
+                                self.new_tab(d, status);
+                            }
+                            self.ed.mark_unsaved();
+                            crate::recovery::discard(&copy);
+                        }
+                        Err(e) => self.status = e,
+                    }
+                }
+                self.relayout();
+            }
+            Some(2) => {
+                for (copy, _) in std::mem::take(&mut self.recover) {
+                    crate::recovery::discard(&copy);
+                }
+            }
+            Some(_) => self.recover.clear(),
+            None => {}
+        }
+    }
+
+    /// The 머리말·꼬리말 window.
+    fn header_window(&mut self, ctx: &egui::Context) {
+        let Some((mut h, mut f, mut n)) = self.hf_dlg.take() else { return };
+        let mut done = None;
+        egui::Modal::new(egui::Id::new("header-footer")).frame(egui::Frame::new().fill(theme::PANEL).stroke(Stroke::new(1.0, theme::BORDER)).corner_radius(12).inner_margin(20)).show(ctx, |ui| {
+            ui.set_width(420.0);
+            ui.label(egui::RichText::new("머리말·꼬리말").heading().color(theme::TEXT));
+            ui.add_space(8.0);
+            ui.label(egui::RichText::new("머리말 (쪽마다 맨 위)").color(theme::TEXT_DIM));
+            ui.add(egui::TextEdit::multiline(&mut h).desired_rows(2).desired_width(f32::INFINITY).hint_text("예: 회사 이름, 문서 제목"));
+            ui.add_space(6.0);
+            ui.label(egui::RichText::new("꼬리말 (쪽마다 맨 아래)").color(theme::TEXT_DIM));
+            ui.add(egui::TextEdit::multiline(&mut f).desired_rows(2).desired_width(f32::INFINITY));
+            ui.add_space(6.0);
+            ui.horizontal(|ui| {
+                ui.label(egui::RichText::new("쪽 번호").color(theme::TEXT_DIM));
+                let places = [
+                    (PageNumPos::None, "넣지 않음"),
+                    (PageNumPos::BottomCenter, "아래 가운데"),
+                    (PageNumPos::BottomRight, "아래 오른쪽"),
+                    (PageNumPos::BottomLeft, "아래 왼쪽"),
+                    (PageNumPos::TopCenter, "위 가운데"),
+                    (PageNumPos::TopRight, "위 오른쪽"),
+                    (PageNumPos::TopLeft, "위 왼쪽"),
+                ];
+                let cur = places.iter().find(|p| p.0 == n).map(|p| p.1).unwrap_or("넣지 않음");
+                egui::ComboBox::from_id_salt("pagenum").selected_text(cur).show_ui(ui, |ui| {
+                    for (pos, name) in places {
+                        ui.selectable_value(&mut n, pos, name);
+                    }
+                });
+            });
+            if self.ed.doc.sections.len() > 1 {
+                ui.label(egui::RichText::new("커서가 있는 구역에만 적용됩니다").size(11.0).color(theme::TEXT_DIM));
+            }
+            ui.add_space(10.0);
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui.add(egui::Button::new("취소").min_size(egui::vec2(72.0, 30.0))).clicked() || ui.input(|i| i.key_pressed(Key::Escape)) {
+                    done = Some(false);
+                }
+                if ui.add(egui::Button::new(egui::RichText::new("적용").color(Color32::WHITE).strong()).fill(theme::ACCENT_DIM).stroke(Stroke::new(1.0, theme::ACCENT)).min_size(egui::vec2(72.0, 30.0))).clicked() {
+                    done = Some(true);
+                }
+            });
+        });
+        match done {
+            Some(true) => {
+                self.ed.set_header_footer(&h, &f, n);
+                self.want_focus = true;
+            }
+            Some(false) => self.want_focus = true,
+            None => self.hf_dlg = Some((h, f, n)),
+        }
+    }
+
+    /// The letter count shown in the status bar: the selection's, or the whole document's.
+    fn letter_count(&mut self) -> String {
+        let sel = self.ed.selection();
+        if self.count_cache.0 != self.ed.version || self.count_cache.1 != sel {
+            let (text, what) = if sel.is_some() { (self.ed.selected_text(), "선택") } else { (self.ed.doc.plain_text(), "글자") };
+            let (all, no_space) = crate::editor::count_letters(&text);
+            self.count_cache = (self.ed.version, sel, format!("{what} {all}자 (공백 빼고 {no_space}자)"));
+        }
+        self.count_cache.2.clone()
+    }
+
+    fn step_size(&mut self, up: bool, by_point: bool) {
+        let cur = self.ed.doc.char_styles[self.ed.style_shown()].size;
+        let sizes = [8.0, 9.0, 10.0, 11.0, 12.0, 14.0, 16.0, 18.0, 20.0, 24.0, 28.0, 32.0, 36.0, 48.0, 72.0];
+        let v: f32 = if by_point {
+            if up { cur + 1.0 } else { (cur - 1.0).max(1.0) }
+        } else if up {
+            sizes.iter().copied().find(|v| *v > cur + 0.05).unwrap_or(cur + 10.0)
+        } else {
+            sizes.iter().rev().copied().find(|v| *v < cur - 0.05).unwrap_or((cur - 1.0).max(1.0))
+        };
+        self.ed.restyle(&|s| s.size = v);
+    }
+
+    /// Where the picture at `off` is drawn: its page and box on the page.
+    fn picture_box(&self, path: &ParaPath, off: usize) -> Option<(usize, Rect)> {
+        let (w, h) = self.ed.picture_at(path, off)?;
+        let li = self.layout.line_index(path, off)?;
+        let l = &self.layout.lines[li];
+        let x = *l.xs.get(off.checked_sub(l.start)?)?;
+        Some((l.page, Rect::from_min_size(Pos2::new(x, l.baseline - h), Vec2::new(w, h))))
+    }
+
+    /// The picture the selection is exactly, if it is one.
+    fn selected_picture(&mut self) -> Option<(ParaPath, usize)> {
+        let (a, b) = self.ed.selection()?;
+        (a.path == b.path && b.off == a.off + 1 && self.ed.picture_at(&a.path, a.off).is_some()).then_some((a.path, a.off))
     }
 
     fn open_dialog(&mut self) {
@@ -342,6 +558,7 @@ impl App {
         }
         match crate::io::open(&p) {
             Ok(d) => {
+                self.remember_file(&p);
                 let status = skipped_message(&d);
                 if self.ed.doc.path.is_none() && !self.ed.dirty {
                     self.ed = Editor::new(d);
@@ -398,6 +615,8 @@ impl App {
                 // What could not be kept is not in the saved file either.
                 self.ed.doc.skipped.clear();
                 self.ed.saved();
+                crate::recovery::remove(self.session, self.uid);
+                self.remember_file(&p);
                 self.status = format!("저장했습니다: {}", p.display());
                 true
             }
@@ -856,6 +1075,25 @@ impl App {
             Key::Y if cmd => {
                 self.ed.redo();
             }
+            // Alignment: Word's Ctrl+L/E/R/J and 한글's Ctrl+Shift+L/C/R/M.
+            Key::L if cmd => self.ed.restyle_paras(&|p| p.align = Align::Left),
+            Key::E if cmd && !sh => self.ed.restyle_paras(&|p| p.align = Align::Center),
+            Key::C if cmd && sh => self.ed.restyle_paras(&|p| p.align = Align::Center),
+            Key::R if cmd => self.ed.restyle_paras(&|p| p.align = Align::Right),
+            Key::J if cmd && !sh => self.ed.restyle_paras(&|p| p.align = Align::Justify),
+            Key::M if cmd && sh => self.ed.restyle_paras(&|p| p.align = Align::Justify),
+            // Letter size: Word's Ctrl+] / Ctrl+[ (1pt) and Ctrl+Shift+> / < (list steps), 한글's Alt+Shift+E / R.
+            Key::CloseBracket if cmd => self.step_size(true, true),
+            Key::OpenBracket if cmd => self.step_size(false, true),
+            Key::Period if cmd && sh => self.step_size(true, false),
+            Key::Comma if cmd && sh => self.step_size(false, false),
+            Key::E if m.alt && sh => self.step_size(true, true),
+            Key::R if m.alt && sh => self.step_size(false, true),
+            Key::Space if cmd => self.ed.clear_format(),
+            Key::Escape if self.painter.is_some() => {
+                self.painter = None;
+                self.status.clear();
+            }
             Key::B if cmd => self.toggle(|s| &mut s.bold),
             Key::I if cmd => self.toggle(|s| &mut s.italic),
             Key::U if cmd => self.toggle(|s| &mut s.underline),
@@ -1057,6 +1295,23 @@ impl App {
                     if tool_button(ui, Icon::Open, "열기", "열기 (Ctrl+O)\nhwp · hwpx · docx").clicked() {
                         self.open_dialog();
                     }
+                    let resp = tool_button(ui, Icon::Recent, "최근", "최근에 연 문서");
+                    egui::Popup::from_toggle_button_response(&resp).id(egui::Id::new("recent-files")).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
+                        ui.set_min_width(320.0);
+                        section_title(ui, "최근 문서");
+                        let list: Vec<PathBuf> = self.recent_files.iter().filter(|p| p.exists()).cloned().collect();
+                        if list.is_empty() {
+                            ui.label(egui::RichText::new("아직 연 문서가 없습니다").color(theme::TEXT_DIM));
+                        }
+                        for p in list {
+                            let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                            let dir = p.parent().map(|d| d.to_string_lossy().into_owned()).unwrap_or_default();
+                            if ui.add(egui::Button::new(egui::RichText::new(name).color(theme::TEXT)).frame(false)).on_hover_text(&dir).clicked() {
+                                self.open(p.clone());
+                                ui.close();
+                            }
+                        }
+                    });
                     if tool_button(ui, Icon::Save, "저장", "저장 (Ctrl+S)").clicked() {
                         self.save(false);
                     }
@@ -1080,6 +1335,18 @@ impl App {
                     if tool_button(ui, Icon::Find, "찾기", "찾기·바꾸기 (Ctrl+F)").clicked() {
                         self.open_find();
                     }
+                    let on = self.painter.is_some();
+                    let r = tool_button(ui, Icon::Painter, "모양 복사", "모양 복사: 지금 글자의 모양을 집어서, 다음에 끌어서 고른 글자에 입힙니다 (Esc: 그만두기)");
+                    if on {
+                        ui.painter().rect_stroke(r.rect, 4.0, Stroke::new(1.5, theme::ACCENT), egui::StrokeKind::Inside);
+                    }
+                    if r.clicked() {
+                        self.painter = if on { None } else { Some(self.ed.doc.char_styles[self.ed.style_shown()].clone()) };
+                        self.status = if on { String::new() } else { "모양 복사: 모양을 입힐 글자를 끌어서 고르세요 (Esc: 그만두기)".into() };
+                    }
+                    if tool_button(ui, Icon::ClearFormat, "서식 지우기", "서식 지우기 (Ctrl+Space): 고른 글자를 기본 모양으로 (글꼴은 그대로)").clicked() {
+                        self.ed.clear_format();
+                    }
                 });
                 group(ui, "글자", |ui| self.char_group(ui));
                 group(ui, "문단", |ui| self.para_group(ui));
@@ -1087,6 +1354,9 @@ impl App {
                 group(ui, "쪽", |ui| {
                     if tool_button(ui, Icon::PageSetup, "쪽 설정", "쪽 설정: 용지 크기, 방향, 여백 (F7)").clicked() {
                         self.open_page_setup();
+                    }
+                    if tool_button(ui, Icon::HeaderFooter, "머리말", "머리말·꼬리말·쪽 번호").clicked() {
+                        self.hf_dlg = Some(self.ed.header_footer());
                     }
                 });
             });
@@ -1257,10 +1527,19 @@ impl App {
             ui.spacing_mut().item_spacing.y = 4.0;
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 3.0;
-                for (a, icon, tip) in [(Align::Left, Icon::AlignLeft, "왼쪽 정렬"), (Align::Center, Icon::AlignCenter, "가운데 정렬"), (Align::Right, Icon::AlignRight, "오른쪽 정렬"), (Align::Justify, Icon::AlignJustify, "양쪽 정렬")] {
+                for (a, icon, tip) in [(Align::Left, Icon::AlignLeft, "왼쪽 정렬 (Ctrl+L, Ctrl+Shift+L)"), (Align::Center, Icon::AlignCenter, "가운데 정렬 (Ctrl+E, Ctrl+Shift+C)"), (Align::Right, Icon::AlignRight, "오른쪽 정렬 (Ctrl+R, Ctrl+Shift+R)"), (Align::Justify, Icon::AlignJustify, "양쪽 정렬 (Ctrl+J, Ctrl+Shift+M)")] {
                     if small_icon(ui, icon, ps.align == a, tip).clicked() {
                         self.ed.restyle_paras(&|p| p.align = a);
                     }
+                }
+                let mark = self.ed.doc.para(&self.ed.caret.path).and_then(|p| crate::editor::list_mark(&p.plain_text())).map(|m| m.0);
+                if small_icon(ui, Icon::Bullets, mark == Some(ListKind::Bullet), "글머리표 (•)").clicked() {
+                    self.ed.toggle_list(ListKind::Bullet);
+                    self.after_edit();
+                }
+                if small_icon(ui, Icon::Numbering, mark == Some(ListKind::Number), "문단 번호 (1. 2. 3.)").clicked() {
+                    self.ed.toggle_list(ListKind::Number);
+                    self.after_edit();
                 }
             });
             ui.horizontal(|ui| {
@@ -1283,6 +1562,20 @@ impl App {
                 .on_hover_text("줄 간격");
                 if let Some(p) = pick {
                     self.ed.restyle_paras(&|s| s.line = LineSpacing::Percent(p));
+                }
+                let kind = self.ed.para_kind_here();
+                let mut pick_kind = None;
+                egui::ComboBox::from_id_salt("parakind").width(64.0).selected_text(kind.map(|k| crate::editor::PARA_KINDS[k].0).unwrap_or("모양")).show_ui(ui, |ui| {
+                    for (i, k) in crate::editor::PARA_KINDS.iter().enumerate() {
+                        if ui.selectable_label(kind == Some(i), egui::RichText::new(k.0).size(11.0 + k.1 * 0.25).strong()).clicked() {
+                            pick_kind = Some(i);
+                        }
+                    }
+                })
+                .response
+                .on_hover_text("문단 모양: 본문, 제목 1·2·3");
+                if let Some(k) = pick_kind {
+                    self.ed.set_para_kind(k);
                 }
                 if small_icon(ui, Icon::IndentLess, false, "들여쓰기 줄이기 (왼쪽 여백 10pt 줄임)").clicked() {
                     self.ed.restyle_paras(&|s| s.left = (s.left - 10.0).max(0.0));
@@ -1376,6 +1669,14 @@ impl App {
                     act(ui, r.0, r.1, r.2);
                 });
             }
+            ui.horizontal(|ui| {
+                act(ui, "칸 합치기", false, |e| {
+                    e.merge_cells();
+                });
+                act(ui, "칸 나누기", false, |e| {
+                    e.split_cell();
+                });
+            });
             ui.horizontal(|ui| act(ui, "표 지우기", true, |e| e.delete_table()));
             if !inside {
                 ui.add_space(2.0);
@@ -1579,6 +1880,8 @@ impl App {
             if self.ed.dirty {
                 ui.label(egui::RichText::new("● 고침").color(theme::ACCENT)).on_hover_text("저장하지 않은 내용이 있습니다");
             }
+            let count = self.letter_count();
+            ui.label(egui::RichText::new(count).color(theme::TEXT_DIM));
             if !self.status.is_empty() {
                 ui.label(egui::RichText::new(&self.status).color(theme::WARN));
             }
@@ -1726,8 +2029,38 @@ impl App {
             if focused {
                 ctx.request_repaint_after(std::time::Duration::from_millis(530));
             }
+            // A selected picture: a frame, and a handle at its corner to resize it.
+            if let Some((ppath, poff)) = self.selected_picture()
+                && let Some((page, b)) = self.picture_box(&ppath, poff)
+                && let Some(pr) = self.page_rects.get(page).copied()
+            {
+                let sr = Rect::from_min_max(pr.min + b.min.to_vec2() * s, pr.min + b.max.to_vec2() * s);
+                painter.rect_stroke(sr, 0.0, Stroke::new(1.0, theme::ACCENT), egui::StrokeKind::Outside);
+                let hr = Rect::from_center_size(sr.right_bottom(), Vec2::splat(10.0));
+                let h = ui.interact(hr, id.with("pic-handle"), Sense::drag()).on_hover_cursor(egui::CursorIcon::ResizeNwSe);
+                painter.rect_filled(hr, 2.0, Color32::WHITE);
+                painter.rect_stroke(hr, 2.0, Stroke::new(1.5, theme::ACCENT), egui::StrokeKind::Inside);
+                if h.drag_started() {
+                    self.pic_drag = Some((ppath.clone(), poff, b.height() / b.width().max(1.0), true));
+                }
+                if h.dragged()
+                    && let Some(p) = h.interact_pointer_pos()
+                    && let Some((dp, doff, aspect, first)) = self.pic_drag.clone()
+                {
+                    // Not wider than the text (or cell) it sits in.
+                    let room = self.ed.room_here();
+                    let w = ((p.x - sr.left()) / s).clamp(8.0, room);
+                    self.ed.set_picture_size(&dp, doff, w, w * aspect, first);
+                    self.pic_drag = Some((dp, doff, aspect, false));
+                }
+                if h.drag_stopped() {
+                    self.pic_drag = None;
+                }
+            }
             // Mouse.
-            if let Some(pos) = resp.interact_pointer_pos() {
+            if let Some(pos) = resp.interact_pointer_pos()
+                && self.pic_drag.is_none()
+            {
                 let shift = ui.input(|i| i.modifiers.shift);
                 if resp.drag_started() || resp.clicked() || (resp.dragged() && self.dragging) {
                     if let Some((pi, pr)) = self.page_rects.iter().enumerate().min_by(|a, b| dist(a.1, pos).total_cmp(&dist(b.1, pos))) {
@@ -1746,6 +2079,20 @@ impl App {
                             self.place(li, off, extend);
                             self.goal_x = None;
                             self.blink = Instant::now();
+                            // A click on a picture selects it.
+                            if resp.clicked() && !shift {
+                                let path = self.layout.lines[li].path.clone();
+                                for o in [off, off.saturating_sub(1)] {
+                                    if let Some((pg, b)) = self.picture_box(&path, o)
+                                        && pg == pi
+                                        && b.contains(Pos2::new(x, yy))
+                                    {
+                                        self.ed.set_caret(Pos { path: path.clone(), off: o }, false);
+                                        self.ed.set_caret(Pos { path: path.clone(), off: o + 1 }, true);
+                                        break;
+                                    }
+                                }
+                            }
                         }
                     }
                     self.dragging = resp.dragged() || resp.drag_started();
@@ -1759,7 +2106,15 @@ impl App {
             if resp.drag_stopped() {
                 self.dragging = false;
             }
-            if focused && !self.confirm_close && !self.confirm_lossy && !self.choose_format && self.page_dlg.is_none() && !self.picker.is_open() {
+            // 모양 복사: the style picked up goes on what was just selected.
+            if (resp.drag_stopped() || resp.double_clicked() || resp.triple_clicked())
+                && self.ed.selection().is_some()
+                && let Some(st) = self.painter.take()
+            {
+                self.ed.paint_style(&st);
+                self.status.clear();
+            }
+            if focused && !self.confirm_close && !self.confirm_lossy && !self.choose_format && self.page_dlg.is_none() && self.hf_dlg.is_none() && self.recover.is_empty() && !self.picker.is_open() {
                 self.handle_keys(ctx);
             }
         });
@@ -1789,11 +2144,23 @@ impl App {
                     qe.request_focus();
                 }
             }
+            if ui.button("이전 찾기").clicked() {
+                if !self.ed.find_prev(&q) {
+                    self.status = format!("'{q}'을(를) 찾지 못했습니다");
+                } else {
+                    self.status.clear();
+                    self.scroll_to_caret = true;
+                }
+            }
             ui.separator();
-            ui.add(egui::TextEdit::singleline(&mut r).desired_width(200.0).hint_text("바꿀 말"));
-            if ui.button("바꾸기").clicked() {
+            let re = ui.add(egui::TextEdit::singleline(&mut r).desired_width(200.0).hint_text("바꿀 말"));
+            let enter_r = re.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+            if ui.button("바꾸기").clicked() || enter_r {
                 self.ed.replace_next(&q, &r);
                 self.scroll_to_caret = true;
+                if enter_r {
+                    re.request_focus();
+                }
             }
             if ui.button("모두 바꾸기").clicked() {
                 let n = self.ed.replace_all(&q, &r);
@@ -1877,6 +2244,7 @@ impl eframe::App for App {
         storage.set_string("my_colors", hex_list(&self.my_colors));
         storage.set_string("recent_symbols", self.recent_symbols.join("\u{1f}"));
         storage.set_string("recent_colors", hex_list(&self.recent_colors));
+        storage.set_string("recent_files", self.recent_files.iter().map(|p| p.to_string_lossy().into_owned()).collect::<Vec<_>>().join("\u{1f}"));
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
@@ -2048,6 +2416,9 @@ impl eframe::App for App {
 
         self.format_window(&ctx);
         self.lossy_window(&ctx);
+        self.header_window(&ctx);
+        self.recover_window(&ctx);
+        self.autosave();
         self.page_window(&ctx);
         if self.confirm_close {
             let what = format!("'{}'을(를) 닫기 전에 저장할까요?", Self::tab_name(&self.ed));
