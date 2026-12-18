@@ -20,6 +20,7 @@ mod pdf;
 mod recovery;
 mod render;
 mod theme;
+mod translate;
 mod xml;
 
 use std::path::PathBuf;

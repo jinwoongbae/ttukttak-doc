@@ -75,6 +75,78 @@ impl Editor {
     }
 }
 
+/// A stretch of one paragraph to translate.
+#[derive(Clone, Debug)]
+pub struct Segment {
+    pub path: ParaPath,
+    pub from: usize,
+    pub to: usize,
+    pub text: String,
+}
+
+impl Editor {
+    /// What to translate: the selected part of each paragraph, or (with
+    /// nothing selected, or `whole`) every paragraph with text in it.
+    pub fn translation_segments(&mut self, whole: bool) -> Vec<Segment> {
+        let sel = if whole { None } else { self.selection() };
+        let paths = self.paths().to_vec();
+        let mut out = Vec::new();
+        for p in paths {
+            let Some(para) = self.doc.para(&p) else { continue };
+            let n = para.len();
+            let (from, to) = match &sel {
+                None => (0, n),
+                Some((a, b)) => {
+                    let (ia, ib, ip) = (self.order.iter().position(|x| *x == a.path), self.order.iter().position(|x| *x == b.path), self.order.iter().position(|x| *x == p));
+                    let (Some(ia), Some(ib), Some(ip)) = (ia, ib, ip) else { continue };
+                    if ip < ia || ip > ib {
+                        continue;
+                    }
+                    (if ip == ia { a.off } else { 0 }, if ip == ib { b.off.min(n) } else { n })
+                }
+            };
+            let text: String = para.plain_text().chars().skip(from).take(to.saturating_sub(from)).collect();
+            if !text.trim().is_empty() {
+                out.push(Segment { path: p, from, to, text });
+            }
+        }
+        out
+    }
+
+    /// Puts translations in, as one undo step: in place of the originals, or
+    /// (`below`) as a new paragraph under each one.
+    pub fn apply_translation(&mut self, done: &[(Segment, String)], below: bool) {
+        if done.is_empty() {
+            return;
+        }
+        self.begin(false);
+        // From the end, so the places before stay where they are.
+        for (seg, tr) in done.iter().rev() {
+            let Some(p) = self.doc.para(&seg.path) else { continue };
+            let n = p.len();
+            if below {
+                let cs = p.style_at(n).or_else(|| p.style_at(1)).unwrap_or(0);
+                self.caret = Pos { path: seg.path.clone(), off: n };
+                self.split_here();
+                let at = self.caret.clone();
+                if let Some(np) = self.doc.para_mut(&at.path) {
+                    np.insert_text(0, tr, cs);
+                }
+            } else {
+                let cs = p.style_at(seg.from + 1).unwrap_or(0);
+                let p = self.doc.para_mut(&seg.path).unwrap();
+                p.delete(seg.from, seg.to.min(n));
+                p.insert_text(seg.from, tr, cs);
+            }
+        }
+        self.anchor = None;
+        let first = &done[0].0;
+        self.caret = Pos { path: first.path.clone(), off: first.from };
+        self.changed();
+        self.refresh_order();
+    }
+}
+
 pub const LIST_HANG: f32 = 18.0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

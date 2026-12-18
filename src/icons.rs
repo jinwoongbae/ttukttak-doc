@@ -37,6 +37,7 @@ pub enum Icon {
     HeaderFooter,
     Hanja,
     HanEng,
+    Translate,
 }
 
 /// Paint `icon` inside `r` (designed on a 24x24 grid). `accent` colours details.
@@ -155,6 +156,12 @@ pub fn paint(p: &Painter, r: Rect, icon: Icon, color: Color32, accent: Color32) 
         }
         Icon::Hanja => {
             p.text(at(12.0, 12.5), eframe::egui::Align2::CENTER_CENTER, "漢", eframe::egui::FontId::proportional(16.0 * s), color);
+        }
+        Icon::Translate => {
+            // A globe.
+            p.circle_stroke(at(12.0, 12.0), 8.0 * s, st);
+            p.line_segment([at(4.0, 12.0), at(20.0, 12.0)], st);
+            p.add(eframe::egui::Shape::ellipse_stroke(at(12.0, 12.0), vec2(3.6, 8.0) * s, st));
         }
         Icon::HanEng => {
             p.text(at(8.0, 10.0), eframe::egui::Align2::CENTER_CENTER, "가", eframe::egui::FontId::proportional(11.0 * s), color);

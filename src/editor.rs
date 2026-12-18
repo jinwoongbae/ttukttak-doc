@@ -1462,6 +1462,31 @@ mod tests {
     }
 
     #[test]
+    fn translations_go_in_place_or_below() {
+        let mut e = ed("안녕\n\n반가워");
+        let segs = e.translation_segments(true);
+        assert_eq!(segs.iter().map(|s| s.text.as_str()).collect::<Vec<_>>(), vec!["안녕", "반가워"]);
+        let done: Vec<_> = segs.iter().cloned().zip(["Hello".to_string(), "Nice to meet you".to_string()]).collect();
+        let mut below = ed("안녕\n\n반가워");
+        e.apply_translation(&done, false);
+        assert_eq!(text(&e), "Hello\n\nNice to meet you\n");
+        below.apply_translation(&done, true);
+        assert_eq!(text(&below), "안녕\nHello\n\n반가워\nNice to meet you\n");
+        // One undo step takes it all back.
+        assert!(e.undo());
+        assert_eq!(text(&e), "안녕\n\n반가워\n");
+        // Part of a paragraph.
+        let mut e = ed("나는 학생이다");
+        let p = e.caret.path.clone();
+        e.set_caret(Pos { path: p.clone(), off: 3 }, false);
+        e.set_caret(Pos { path: p, off: 6 }, true);
+        let segs = e.translation_segments(false);
+        assert_eq!((segs.len(), segs[0].text.as_str()), (1, "학생이"));
+        e.apply_translation(&[(segs[0].clone(), "student".into())], false);
+        assert_eq!(text(&e), "나는 student다\n");
+    }
+
+    #[test]
     fn hanja_goes_through_the_selected_letters() {
         let mut e = ed("우리 대학");
         let p = e.caret.path.clone();

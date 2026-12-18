@@ -81,6 +81,12 @@ pub struct App {
     last_autosave: Instant,
     /// 한자 변환 list: the letter's place and what it can become.
     hanja_pick: Option<crate::editor::HanjaJob>,
+    /// The 번역 window, while open.
+    tr: Option<TranslateUi>,
+    /// The Gemini API key (kept encrypted on disk) and model.
+    gemini_key: String,
+    gemini_model: String,
+    translate_lang: usize,
     /// The highlighted line in the 한자 list.
     hanja_sel: usize,
     /// Recovery copies left by a run that did not end cleanly, to offer back.
@@ -131,6 +137,18 @@ pub struct App {
     /// The active document's tab id (keeps each tab's scroll position apart).
     uid: u64,
     next_uid: u64,
+}
+
+#[derive(Default)]
+struct TranslateUi {
+    whole: bool,
+    has_sel: bool,
+    note: String,
+    editing_key: bool,
+    key_input: String,
+    error: String,
+    job: Option<(crate::translate::Job, Vec<crate::editor::Segment>)>,
+    result: Option<Vec<(crate::editor::Segment, String)>>,
 }
 
 impl Drop for App {
@@ -185,6 +203,10 @@ impl App {
             hf_dlg: None,
             hanja_pick: None,
             hanja_sel: 0,
+            tr: None,
+            gemini_key: cc.storage.and_then(|st| st.get_string("gemini_key")).map(|h| crate::translate::unseal(&h)).unwrap_or_default(),
+            gemini_model: cc.storage.and_then(|st| st.get_string("gemini_model")).filter(|m| !m.is_empty()).unwrap_or_else(|| crate::translate::DEFAULT_MODEL.into()),
+            translate_lang: cc.storage.and_then(|st| st.get_string("translate_lang")).and_then(|v| v.parse().ok()).unwrap_or(1),
             count_cache: (u64::MAX, None, String::new()),
             pic_drag: None,
             session: crate::recovery::session(),
@@ -502,6 +524,188 @@ impl App {
             }
             Some(false) => self.want_focus = true,
             None => self.hf_dlg = Some((h, f, n)),
+        }
+    }
+
+    fn open_translate(&mut self) {
+        let has_sel = self.ed.selection().is_some();
+        self.tr = Some(TranslateUi { whole: !has_sel, has_sel, editing_key: self.gemini_key.is_empty(), ..Default::default() });
+    }
+
+    /// The 번역 window: key, language, what to translate; then progress;
+    /// then the originals beside the translations, to put in one way or another.
+    fn translate_window(&mut self, ctx: &egui::Context) {
+        let Some(mut t) = self.tr.take() else { return };
+        // A finished job.
+        if let Some((job, segs)) = &t.job
+            && let Some(r) = job.poll()
+        {
+            match r {
+                Ok(v) => t.result = Some(segs.iter().cloned().zip(v).collect()),
+                Err(e) => t.error = e,
+            }
+            t.job = None;
+        }
+        let mut close = false;
+        let mut apply: Option<u8> = None;
+        let mut go = false;
+        egui::Modal::new(egui::Id::new("translate")).frame(egui::Frame::new().fill(theme::PANEL).stroke(Stroke::new(1.0, theme::BORDER)).corner_radius(12).inner_margin(20)).show(ctx, |ui| {
+            ui.set_width(if t.result.is_some() { 720.0 } else { 460.0 });
+            ui.horizontal(|ui| {
+                ui.label(egui::RichText::new("번역").heading().color(theme::TEXT));
+                ui.label(egui::RichText::new("Google Gemini").color(theme::TEXT_DIM));
+            });
+            ui.add_space(8.0);
+            if let Some((job, _)) = &t.job {
+                // Working.
+                let n = job.done.load(std::sync::atomic::Ordering::Relaxed);
+                ui.horizontal(|ui| {
+                    ui.spinner();
+                    let part = if job.total > 1 { format!(" ({n}/{} 묶음)", job.total) } else { String::new() };
+                    ui.label(egui::RichText::new(format!("번역하는 중…{part}")).color(theme::TEXT));
+                });
+                ui.add(egui::ProgressBar::new(n as f32 / job.total.max(1) as f32));
+                ui.add_space(10.0);
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui.add(egui::Button::new("그만두기").min_size(egui::vec2(80.0, 30.0))).clicked() {
+                        job.cancel();
+                        close = true;
+                    }
+                });
+                return;
+            }
+            if let Some(res) = &t.result {
+                // The originals beside the translations.
+                ui.label(egui::RichText::new(format!("{}문단을 번역했습니다. 어떻게 넣을까요?", res.len())).color(theme::TEXT));
+                ui.add_space(6.0);
+                egui::ScrollArea::vertical().max_height(380.0).show(ui, |ui| {
+                    egui::Grid::new("tr-pairs").num_columns(2).striped(true).spacing(egui::vec2(16.0, 8.0)).min_col_width(330.0).max_col_width(330.0).show(ui, |ui| {
+                        ui.label(egui::RichText::new("원문").strong().color(theme::TEXT_DIM));
+                        ui.label(egui::RichText::new(format!("번역 ({})", crate::translate::LANGUAGES[self.translate_lang].0)).strong().color(theme::TEXT_DIM));
+                        ui.end_row();
+                        for (seg, tr) in res {
+                            ui.add(egui::Label::new(egui::RichText::new(&seg.text).color(theme::TEXT_DIM)).wrap());
+                            ui.add(egui::Label::new(egui::RichText::new(tr).color(theme::TEXT)).wrap());
+                            ui.end_row();
+                        }
+                    });
+                });
+                ui.add_space(10.0);
+                ui.horizontal(|ui| {
+                    if ui.add(egui::Button::new(egui::RichText::new("바꾸기").color(Color32::WHITE).strong()).fill(theme::ACCENT_DIM).stroke(Stroke::new(1.0, theme::ACCENT)).min_size(egui::vec2(88.0, 30.0))).on_hover_text("원문 자리에 번역을 넣습니다 (되돌리기로 돌아갈 수 있습니다)").clicked() {
+                        apply = Some(0);
+                    }
+                    if ui.add(egui::Button::new("아래에 넣기").min_size(egui::vec2(88.0, 30.0))).on_hover_text("문단마다 바로 아래에 번역 문단을 넣습니다").clicked() {
+                        apply = Some(1);
+                    }
+                    if ui.add(egui::Button::new("새 문서로").min_size(egui::vec2(88.0, 30.0))).on_hover_text("이 문서는 그대로 두고, 번역한 문서를 새 탭으로 엽니다").clicked() {
+                        apply = Some(2);
+                    }
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui.add(egui::Button::new("닫기").min_size(egui::vec2(72.0, 30.0))).clicked() {
+                            close = true;
+                        }
+                    });
+                });
+                return;
+            }
+            // The key.
+            if t.editing_key {
+                ui.label(egui::RichText::new("Gemini API 키").strong().color(theme::TEXT));
+                ui.horizontal(|ui| {
+                    ui.add(egui::TextEdit::singleline(&mut t.key_input).password(true).desired_width(300.0).hint_text("AIza…"));
+                    if ui.add_enabled(!t.key_input.trim().is_empty(), egui::Button::new("저장")).clicked() {
+                        self.gemini_key = t.key_input.trim().to_string();
+                        t.key_input.clear();
+                        t.editing_key = false;
+                    }
+                });
+                ui.horizontal(|ui| {
+                    ui.label(egui::RichText::new("키가 없으면").size(12.0).color(theme::TEXT_DIM));
+                    if ui.link("Google AI Studio에서 무료로 받기").clicked() {
+                        ui.ctx().open_url(egui::OpenUrl::new_tab("https://aistudio.google.com/apikey"));
+                    }
+                });
+                ui.label(egui::RichText::new("키는 이 PC의 이 사용자만 풀 수 있게 암호화해 저장합니다.").size(12.0).color(theme::TEXT_DIM));
+            } else {
+                ui.horizontal(|ui| {
+                    ui.label(egui::RichText::new("Gemini API 키: 저장됨").color(theme::TEXT_DIM));
+                    if ui.small_button("바꾸기").clicked() {
+                        t.editing_key = true;
+                    }
+                    if ui.small_button("지우기").clicked() {
+                        self.gemini_key.clear();
+                        t.editing_key = true;
+                    }
+                });
+            }
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                ui.label(egui::RichText::new("어떤 언어로").color(theme::TEXT));
+                egui::ComboBox::from_id_salt("tr-lang").selected_text(crate::translate::LANGUAGES[self.translate_lang].0).show_ui(ui, |ui| {
+                    for (i, (name, _)) in crate::translate::LANGUAGES.iter().enumerate() {
+                        ui.selectable_value(&mut self.translate_lang, i, *name);
+                    }
+                });
+            });
+            ui.horizontal(|ui| {
+                ui.label(egui::RichText::new("무엇을").color(theme::TEXT));
+                ui.add_enabled_ui(t.has_sel, |ui| ui.radio_value(&mut t.whole, false, "고른 부분"));
+                ui.radio_value(&mut t.whole, true, "문서 전체");
+            });
+            ui.add(egui::TextEdit::multiline(&mut t.note).desired_rows(2).desired_width(f32::INFINITY).hint_text("요청 (없어도 됩니다): 예) 존댓말로, 회사 이름 '뚝딱'은 'Ttukttak'으로"));
+            ui.add_space(6.0);
+            ui.label(egui::RichText::new("번역할 글과 문서 내용(맥락)이 Google로 보내집니다. 무료 키로 보낸 내용은 Google이 서비스 개선에 쓸 수 있으니, 비밀 문서는 조심하세요.").size(12.0).color(theme::WARN));
+            if !t.error.is_empty() {
+                ui.add_space(4.0);
+                ui.label(egui::RichText::new(&t.error).color(theme::WARN).strong());
+            }
+            ui.add_space(10.0);
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui.add(egui::Button::new("취소").min_size(egui::vec2(72.0, 30.0))).clicked() || ui.input(|i| i.key_pressed(Key::Escape)) {
+                    close = true;
+                }
+                let ready = !self.gemini_key.is_empty();
+                if ui.add_enabled(ready, egui::Button::new(egui::RichText::new("번역").color(Color32::WHITE).strong()).fill(theme::ACCENT_DIM).stroke(Stroke::new(1.0, theme::ACCENT)).min_size(egui::vec2(88.0, 30.0))).clicked() {
+                    go = true;
+                }
+            });
+        });
+        if go {
+            let segs = self.ed.translation_segments(t.whole);
+            if segs.is_empty() {
+                t.error = "번역할 글이 없습니다".into();
+            } else {
+                t.error.clear();
+                let items = segs.iter().map(|s| s.text.clone()).collect();
+                let job = crate::translate::start(self.gemini_key.clone(), self.gemini_model.clone(), crate::translate::LANGUAGES[self.translate_lang].1, t.note.clone(), self.ed.doc.plain_text(), items, ctx.clone());
+                t.job = Some((job, segs));
+            }
+        }
+        match apply {
+            Some(2) => {
+                let res = t.result.take().unwrap_or_default();
+                let mut copy = Editor::new(self.ed.doc.clone());
+                copy.apply_translation(&res, false);
+                let mut doc = copy.doc;
+                doc.path = None;
+                let lang = crate::translate::LANGUAGES[self.translate_lang].0;
+                self.new_tab(doc, format!("번역본({lang})입니다. 저장해 두세요"));
+                self.ed.mark_unsaved();
+                close = true;
+            }
+            Some(below) => {
+                let res = t.result.take().unwrap_or_default();
+                self.ed.apply_translation(&res, below == 1);
+                self.after_edit();
+                close = true;
+            }
+            None => {}
+        }
+        if close {
+            self.want_focus = true;
+        } else {
+            self.tr = Some(t);
         }
     }
 
@@ -1304,6 +1508,7 @@ impl App {
             }
             Key::F9 => self.open_hanja(),
             Key::F8 => self.fix_input_mode(),
+            Key::T if cmd && sh => self.open_translate(),
             Key::B if cmd => self.toggle(|s| &mut s.bold),
             Key::I if cmd => self.toggle(|s| &mut s.italic),
             Key::U if cmd => self.toggle(|s| &mut s.underline),
@@ -1902,6 +2107,9 @@ impl App {
         if tool_button(ui, Icon::Hanja, "한자", "한자로 바꾸기 (한자 키, F9)\n커서 앞 낱말·글자(또는 고른 글자)를 한자로, 한자는 한글로.\n영어 낱말은 한국어 낱말로 바꾼 뒤 한자로.").clicked() {
             self.open_hanja();
         }
+        if tool_button(ui, Icon::Translate, "번역", "번역 (Ctrl+Shift+T)\n고른 부분이나 문서 전체를 다른 언어로. 문서 전체의 맥락을 읽고 번역합니다 (Google Gemini)").clicked() {
+            self.open_translate();
+        }
         if tool_button(ui, Icon::HanEng, "한/영", "한/영 고침 (F8): 한/영을 잘못 놓고 친 글자를 고칩니다\neogkr → 대학, ㅗ디ㅣㅐ → hello").clicked() {
             self.fix_input_mode();
         }
@@ -2330,7 +2538,7 @@ impl App {
                 self.ed.paint_style(&st);
                 self.status.clear();
             }
-            if focused && !self.confirm_close && !self.confirm_lossy && !self.choose_format && self.page_dlg.is_none() && self.hf_dlg.is_none() && self.recover.is_empty() && self.hanja_pick.is_none() && !self.picker.is_open() {
+            if focused && !self.confirm_close && !self.confirm_lossy && !self.choose_format && self.page_dlg.is_none() && self.hf_dlg.is_none() && self.recover.is_empty() && self.hanja_pick.is_none() && self.tr.is_none() && !self.picker.is_open() {
                 self.handle_keys(ctx);
             }
         });
@@ -2460,6 +2668,9 @@ impl eframe::App for App {
         storage.set_string("my_colors", hex_list(&self.my_colors));
         storage.set_string("recent_symbols", self.recent_symbols.join("\u{1f}"));
         storage.set_string("recent_colors", hex_list(&self.recent_colors));
+        storage.set_string("gemini_key", if self.gemini_key.is_empty() { String::new() } else { crate::translate::seal(&self.gemini_key) });
+        storage.set_string("gemini_model", self.gemini_model.clone());
+        storage.set_string("translate_lang", self.translate_lang.to_string());
         storage.set_string("recent_files", self.recent_files.iter().map(|p| p.to_string_lossy().into_owned()).collect::<Vec<_>>().join("\u{1f}"));
     }
 
@@ -2569,6 +2780,9 @@ impl eframe::App for App {
         if self.frames == 5 && self.capture.is_some() && std::env::var("TTDOC_SHOW").as_deref() == Ok("hanja") {
             self.open_hanja();
         }
+        if self.frames == 5 && self.capture.is_some() && std::env::var("TTDOC_SHOW").as_deref() == Ok("translate") {
+            self.open_translate();
+        }
         if let Some(out) = self.capture.clone() {
             self.allow_close = true;
             if self.frames == 45 {
@@ -2650,6 +2864,7 @@ impl eframe::App for App {
         self.lossy_window(&ctx);
         self.header_window(&ctx);
         self.hanja_window(&ctx);
+        self.translate_window(&ctx);
         self.recover_window(&ctx);
         self.autosave();
         self.page_window(&ctx);
