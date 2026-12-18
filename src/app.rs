@@ -1773,7 +1773,14 @@ impl App {
 
     fn toolbar(&mut self, ui: &mut egui::Ui) {
         ui.add_space(4.0);
-        egui::ScrollArea::horizontal().scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden).show(ui, |ui| {
+        let mut bar = egui::ScrollArea::horizontal().scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden);
+        // Checks: TTDOC_TOOLBAR_X=2000 shows the toolbar's far end.
+        if self.capture.is_some()
+            && let Some(x) = std::env::var("TTDOC_TOOLBAR_X").ok().and_then(|v| v.parse::<f32>().ok())
+        {
+            bar = bar.horizontal_scroll_offset(x);
+        }
+        bar.show(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 2.0;
                 ui.add_space(4.0);
