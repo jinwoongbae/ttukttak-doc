@@ -16,7 +16,16 @@ pub const HOVER: Color32 = Color32::from_rgb(52, 57, 65);
 pub const DESK: Color32 = Color32::from_rgb(58, 62, 69);
 pub const WARN: Color32 = Color32::from_rgb(255, 196, 92);
 
-/// Korean UI font first, so Hangul and Latin share one typeface.
+/// The family for titles: 뚝딱체 Bold, the 뚝딱 series' own typeface.
+pub fn title_font(size: f32) -> FontId {
+    FontId::new(size, egui::FontFamily::Name(TITLE.into()))
+}
+
+const TITLE: &str = "ttukttak";
+
+/// Korean UI font first, so Hangul and Latin share one typeface. Titles use
+/// 뚝딱체 (built into the program: the 2,350 common Hangul syllables, Latin
+/// and punctuation; anything else falls back to the UI font).
 fn install_font(ctx: &egui::Context, fonts: &FontDb) {
     let mut defs = egui::FontDefinitions::default();
     for name in ["맑은 고딕", "나눔고딕", "noto sans kr", "굴림"] {
@@ -31,6 +40,13 @@ fn install_font(ctx: &egui::Context, fonts: &FontDb) {
             break;
         }
     }
+    defs.font_data.insert(
+        TITLE.into(),
+        egui::FontData::from_static(include_bytes!("../assets/brand/fonts/Ttukttak-Bold-ui.ttf")).into(),
+    );
+    let mut title = vec![TITLE.to_string()];
+    title.extend(defs.families.get(&egui::FontFamily::Proportional).cloned().unwrap_or_default());
+    defs.families.insert(egui::FontFamily::Name(TITLE.into()), title);
     ctx.set_fonts(defs);
 }
 
@@ -69,7 +85,7 @@ pub fn apply(ctx: &egui::Context, fonts: &FontDb) {
             (TextStyle::Small, FontId::proportional(11.5)),
             (TextStyle::Body, FontId::proportional(13.5)),
             (TextStyle::Button, FontId::proportional(13.5)),
-            (TextStyle::Heading, FontId::proportional(15.0)),
+            (TextStyle::Heading, title_font(16.0)),
             (TextStyle::Monospace, FontId::monospace(13.0)),
         ]
         .into();
