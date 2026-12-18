@@ -643,7 +643,7 @@ impl App {
                 });
                 ui.add(egui::ProgressBar::new(n as f32 / job.total.max(1) as f32));
                 ui.add_space(10.0);
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.allocate_ui_with_layout(egui::vec2(ui.available_width(), 30.0), egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if ui.add(egui::Button::new("그만두기").min_size(egui::vec2(80.0, 30.0))).clicked() {
                         job.cancel();
                         close = true;
@@ -690,13 +690,18 @@ impl App {
             let ready = !sv.needs_key() || !self.setup().key.is_empty();
             if t.editing_key || t.settings || !ready {
                 // Settings: the service, its key (with how to get one), the model.
-                // Come from the language question (a key is there), "← 뒤로" goes back.
                 // Come from the language question (a key is there), 취소 and Esc go back to it.
                 let can_back = ready;
-                ui.horizontal(|ui| {
-                    ui.label(egui::RichText::new("번역 서비스").color(theme::TEXT));
+                // Rows of label and setting, the labels in one column.
+                let label = |ui: &mut egui::Ui, s: &str| {
+                    ui.add_sized(egui::vec2(64.0, 24.0), egui::Label::new(egui::RichText::new(s).color(theme::TEXT_DIM)));
+                };
+                ui.label(egui::RichText::new("번역 설정").size(15.0).strong().color(theme::TEXT));
+                ui.add_space(8.0);
+                egui::Grid::new("tr-set-1").num_columns(2).spacing(egui::vec2(10.0, 8.0)).show(ui, |ui| {
+                    label(ui, "서비스");
                     let before = self.service;
-                    egui::ComboBox::from_id_salt("tr-service").width(260.0).selected_text(format!("{}  ·  {}", self.service.name(), self.service.price())).show_ui(ui, |ui| {
+                    egui::ComboBox::from_id_salt("tr-service").width(300.0).selected_text(format!("{}  ·  {}", self.service.name(), self.service.price())).show_ui(ui, |ui| {
                         for sv in crate::translate::SERVICES {
                             ui.selectable_value(&mut self.service, sv, format!("{}  ·  {}", sv.name(), sv.price()));
                         }
@@ -706,108 +711,107 @@ impl App {
                         t.key_input.clear();
                         t.error.clear();
                     }
+                    ui.end_row();
+                    if self.service == crate::translate::Service::Custom {
+                        label(ui, "서버 주소");
+                        ui.add(egui::TextEdit::singleline(&mut self.setup().url).desired_width(300.0).hint_text("http://localhost:11434/v1"));
+                        ui.end_row();
+                    }
                 });
-                ui.add_space(4.0);
                 let sv = self.service;
                 if sv == crate::translate::Service::Custom {
-                    let st = self.setup();
-                    ui.horizontal(|ui| {
-                        ui.label(egui::RichText::new("서버 주소").color(theme::TEXT_DIM));
-                        ui.add(egui::TextEdit::singleline(&mut st.url).desired_width(280.0).hint_text("http://localhost:11434/v1"));
-                    });
-                    ui.label(egui::RichText::new("OpenAI 방식(chat/completions)을 따르는 서버: Ollama, LM Studio, vLLM 등. 내 PC에서 돌리면 문서가 밖으로 나가지 않습니다.").size(12.0).color(theme::TEXT_DIM));
+                    ui.label(egui::RichText::new("OpenAI 방식(chat/completions)을 따르는 서버: Ollama, LM Studio, vLLM 등. 내 PC에서 돌리면 문서가 밖으로 나가지 않습니다.").size(11.5).color(theme::TEXT_DIM));
                 }
-                if t.editing_key {
-                    let steps = sv.steps();
-                    if !steps.is_empty() {
-                        egui::Frame::new().fill(theme::PANEL_DARK).corner_radius(8).inner_margin(10).show(ui, |ui| {
-                            ui.set_width(ui.available_width());
-                            ui.label(egui::RichText::new(format!("{} 키 받기 (1~2분)", sv.name())).strong().color(theme::TEXT));
-                            ui.add_space(4.0);
-                            for (n, step) in steps.iter().enumerate() {
-                                ui.horizontal_top(|ui| {
-                                    ui.label(egui::RichText::new(format!("{}.", n + 1)).strong().color(theme::ACCENT));
-                                    ui.add(egui::Label::new(egui::RichText::new(*step).color(theme::TEXT)).wrap());
-                                });
-                            }
-                            ui.add_space(6.0);
-                            ui.horizontal(|ui| {
-                                if let Some(page) = sv.key_page()
-                                    && ui.add(egui::Button::new(egui::RichText::new("키 받는 페이지 열기").color(Color32::WHITE).strong()).fill(theme::ACCENT_DIM).stroke(Stroke::new(1.0, theme::ACCENT))).clicked()
-                                {
-                                    ui.ctx().open_url(egui::OpenUrl::new_tab(page));
-                                }
-                                ui.spinner();
-                                ui.label(egui::RichText::new("키를 복사하기를 기다리는 중…").size(12.0).color(theme::TEXT_DIM));
-                            });
-                        });
+                if t.editing_key && !sv.steps().is_empty() {
+                    ui.add_space(8.0);
+                    egui::Frame::new().fill(theme::PANEL_DARK).corner_radius(8).inner_margin(10).show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.label(egui::RichText::new(format!("{} 키 받기 (1~2분)", sv.name())).strong().color(theme::TEXT));
                         ui.add_space(4.0);
-                    }
-                    let label = if !sv.needs_key() { "API 키 (있으면)" } else { "또는 키를 직접 붙여 넣기" };
-                    ui.label(egui::RichText::new(label).size(12.0).color(theme::TEXT_DIM));
-                    ui.horizontal(|ui| {
-                        ui.add(egui::TextEdit::singleline(&mut t.key_input).password(true).desired_width(300.0));
-                        if ui.add_enabled(!t.key_input.trim().is_empty(), egui::Button::new("저장")).clicked() {
-                            self.setup().key = t.key_input.trim().to_string();
-                            t.key_input.clear();
-                            t.editing_key = false;
-                            t.settings = false;
+                        for (n, step) in sv.steps().iter().enumerate() {
+                            ui.horizontal_top(|ui| {
+                                ui.label(egui::RichText::new(format!("{}.", n + 1)).strong().color(theme::ACCENT));
+                                ui.add(egui::Label::new(egui::RichText::new(*step).color(theme::TEXT)).wrap());
+                            });
                         }
-                    });
-                    ui.label(egui::RichText::new("키는 서비스마다 따로, 이 PC의 이 사용자만 풀 수 있게 암호화해 저장합니다. 키를 찾는 동안만 클립보드를 봅니다.").size(11.0).color(theme::TEXT_DIM));
-                } else {
-                    ui.horizontal(|ui| {
-                        let has = !self.setup().key.is_empty();
-                        ui.label(egui::RichText::new(if has { "API 키: 저장됨" } else { "API 키: 없음" }).color(theme::TEXT_DIM));
-                        if ui.small_button(if has { "바꾸기" } else { "넣기" }).clicked() {
-                            t.editing_key = true;
-                        }
-                        if has && ui.small_button("지우기").clicked() {
-                            self.setup().key.clear();
-                            t.editing_key = sv.needs_key();
-                        }
+                        ui.add_space(6.0);
+                        ui.horizontal(|ui| {
+                            if let Some(page) = sv.key_page()
+                                && ui.add(egui::Button::new(egui::RichText::new("키 받는 페이지 열기").color(Color32::WHITE).strong()).fill(theme::ACCENT_DIM).stroke(Stroke::new(1.0, theme::ACCENT))).clicked()
+                            {
+                                ui.ctx().open_url(egui::OpenUrl::new_tab(page));
+                            }
+                            ui.spinner();
+                            ui.label(egui::RichText::new("키를 복사하기를 기다리는 중…").size(12.0).color(theme::TEXT_DIM));
+                        });
                     });
                 }
-                let models = sv.models();
-                if !models.is_empty() {
-                    // Plain words to choose by; the model's name only small beside.
-                    let st = self.setup();
-                    let cur = st.model.trim().to_string();
-                    let known = cur.is_empty() || models.iter().any(|(_, id)| *id == cur);
-                    let shown = if !known {
-                        "직접 입력".to_string()
+                ui.add_space(8.0);
+                egui::Grid::new("tr-set-2").num_columns(2).spacing(egui::vec2(10.0, 8.0)).show(ui, |ui| {
+                    label(ui, "API 키");
+                    if t.editing_key {
+                        ui.horizontal(|ui| {
+                            let hint = if sv.needs_key() { "또는 여기에 붙여 넣기" } else { "있으면 붙여 넣기" };
+                            ui.add(egui::TextEdit::singleline(&mut t.key_input).password(true).desired_width(236.0).hint_text(hint));
+                            if ui.add_enabled(!t.key_input.trim().is_empty(), egui::Button::new("저장").min_size(egui::vec2(56.0, 24.0))).clicked() {
+                                self.setup().key = t.key_input.trim().to_string();
+                                t.key_input.clear();
+                                t.editing_key = false;
+                            }
+                        });
                     } else {
-                        let (label, _) = models.iter().find(|(_, id)| *id == cur).copied().unwrap_or(models[0]);
-                        label.to_string()
-                    };
-                    ui.horizontal(|ui| {
-                        ui.label(egui::RichText::new("품질").color(theme::TEXT));
-                        egui::ComboBox::from_id_salt(("tr-model", sv.id())).width(280.0).selected_text(shown).show_ui(ui, |ui| {
-                            for (n, (label, id)) in models.iter().enumerate() {
+                        ui.horizontal(|ui| {
+                            let has = !self.setup().key.is_empty();
+                            ui.label(egui::RichText::new(if has { "저장됨" } else { "없음" }).color(theme::TEXT));
+                            if ui.small_button(if has { "바꾸기" } else { "넣기" }).clicked() {
+                                t.editing_key = true;
+                            }
+                            if has && ui.small_button("지우기").clicked() {
+                                self.setup().key.clear();
+                                t.editing_key = sv.needs_key();
+                            }
+                        });
+                    }
+                    ui.end_row();
+                    let models = sv.models();
+                    if !models.is_empty() {
+                        // Plain words to choose by; the model's name only small beside.
+                        let st = self.setup();
+                        let cur = st.model.trim().to_string();
+                        let known = cur.is_empty() || models.iter().any(|(_, id)| *id == cur);
+                        let shown = if !known {
+                            "직접 입력".to_string()
+                        } else {
+                            models.iter().find(|(_, id)| *id == cur).copied().unwrap_or(models[0]).0.to_string()
+                        };
+                        label(ui, "품질");
+                        egui::ComboBox::from_id_salt(("tr-model", sv.id())).width(300.0).selected_text(shown).show_ui(ui, |ui| {
+                            for (n, (name, id)) in models.iter().enumerate() {
                                 let on = if cur.is_empty() { n == 0 } else { *id == cur };
-                                if ui.add(egui::Button::selectable(on, *label).right_text(egui::RichText::new(*id).size(11.0).color(theme::TEXT_DIM))).clicked() {
+                                if ui.add(egui::Button::selectable(on, *name).right_text(egui::RichText::new(*id).size(11.0).color(theme::TEXT_DIM))).clicked() {
                                     st.model = if n == 0 { String::new() } else { id.to_string() };
                                     ui.close();
                                 }
                             }
                         });
-                    });
-                    if !known {
-                        ui.horizontal(|ui| {
-                            ui.label(egui::RichText::new("모델 이름").size(12.0).color(theme::TEXT_DIM));
-                            ui.add(egui::TextEdit::singleline(&mut st.model).desired_width(220.0));
-                        });
+                        ui.end_row();
+                        if !known {
+                            label(ui, "모델 이름");
+                            ui.add(egui::TextEdit::singleline(&mut st.model).desired_width(300.0));
+                            ui.end_row();
+                        }
+                    } else if sv == crate::translate::Service::Custom {
+                        label(ui, "모델 이름");
+                        ui.add(egui::TextEdit::singleline(&mut self.setup().model).desired_width(300.0).hint_text("예: qwen3 (Ollama라면 'ollama list'에 나오는 이름)"));
+                        ui.end_row();
                     }
-                } else if sv == crate::translate::Service::Custom {
-                    let st = self.setup();
-                    ui.horizontal(|ui| {
-                        ui.label(egui::RichText::new("모델 이름").color(theme::TEXT_DIM));
-                        ui.add(egui::TextEdit::singleline(&mut st.model).desired_width(220.0).hint_text("예: qwen3"));
-                    });
-                    ui.label(egui::RichText::new("서버에 설치한 모델 이름 (Ollama라면 'ollama list'에 나오는 이름)").size(11.0).color(theme::TEXT_DIM));
+                });
+                if t.editing_key {
+                    ui.add_space(2.0);
+                    ui.label(egui::RichText::new("키는 서비스마다 따로, 이 PC의 이 사용자만 풀 수 있게 암호화해 저장합니다. 키를 찾는 동안만 클립보드를 봅니다.").size(11.0).color(theme::TEXT_DIM));
                 }
-                ui.add_space(10.0);
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.add_space(14.0);
+                ui.allocate_ui_with_layout(egui::vec2(ui.available_width(), 30.0), egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     let esc = ui.input(|i| i.key_pressed(Key::Escape));
                     let cancel = ui.add(egui::Button::new("취소").min_size(egui::vec2(72.0, 30.0))).on_hover_text(if can_back { "바꾼 것 없이 번역 화면으로" } else { "닫기" }).clicked();
                     if cancel || esc {
@@ -3059,6 +3063,7 @@ impl eframe::App for App {
             && let Some(t) = &mut self.tr
         {
             t.settings = true;
+            t.editing_key = std::env::var("TTDOC_SETTINGS").as_deref() == Ok("key");
         }
         if let Some(out) = self.capture.clone() {
             self.allow_close = true;
