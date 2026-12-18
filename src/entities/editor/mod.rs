@@ -2,8 +2,17 @@
 
 use crate::entities::document::model::*;
 
-mod more;
-pub use more::*;
+mod find;
+mod lists;
+mod pages;
+mod pictures;
+mod styles;
+mod tables;
+mod text;
+
+pub use lists::{ListKind, list_mark};
+pub use styles::PARA_KINDS;
+pub use text::count_letters;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Pos {
@@ -83,7 +92,7 @@ impl Editor {
         e
     }
 
-    fn refresh_order(&mut self) {
+    pub(crate) fn refresh_order(&mut self) {
         if self.order_version != self.version {
             self.order = self.doc.para_paths();
             self.order_version = self.version;
@@ -126,7 +135,9 @@ impl Editor {
         self.redo.clear();
     }
 
-    fn changed(&mut self) {
+    /// Ends an edit: marks the document changed (or not, if back to how it
+    /// was saved). For features that change the document themselves.
+    pub(crate) fn changed(&mut self) {
         self.dirty = !self.same_as_clean();
         self.version += 1;
     }
@@ -147,7 +158,7 @@ impl Editor {
     }
 
     /// Starts an edit: one undo step, unless it continues typing.
-    fn begin(&mut self, typing: bool) {
+    pub(crate) fn begin(&mut self, typing: bool) {
         // An empty selection (anchor on the caret) would outlive the edit at a stale place.
         if self.anchor.as_ref() == Some(&self.caret) {
             self.anchor = None;
@@ -563,7 +574,7 @@ impl Editor {
         self.refresh_order();
     }
 
-    fn split_here(&mut self) {
+    pub(crate) fn split_here(&mut self) {
         let path = self.caret.path.clone();
         let depth = path.0.len() - 1;
         let parent = path.0[..depth].to_vec();
@@ -1437,99 +1448,6 @@ mod tests {
 
     fn text(e: &Editor) -> String {
         e.doc.plain_text()
-    }
-
-    #[test]
-    fn hanja_turns_the_letter_before_the_caret() {
-        let mut e = ed("우리 학");
-        let j = e.hanja_target().unwrap();
-        assert_eq!((j.at.off, j.len, j.word), (3, 1, false));
-        assert_eq!(j.list[0], "學");
-        e.replace_text(&j.at, 1, "學");
-        assert_eq!(text(&e), "우리 學\n");
-        let j = e.hanja_target().unwrap();
-        assert_eq!(j.list, vec!["학"]);
-        e.replace_text(&j.at, 1, &j.list[0]);
-        assert_eq!(text(&e), "우리 학\n");
-    }
-
-    #[test]
-    fn hanja_takes_the_word_before_the_caret() {
-        let mut e = ed("우리 대학");
-        let j = e.hanja_target().unwrap();
-        assert_eq!((j.at.off, j.len, j.word), (3, 2, true));
-        assert_eq!(j.list[0], "大學");
-        e.replace_text(&j.at, j.len, "大學");
-        assert_eq!(text(&e), "우리 大學\n");
-        assert_eq!(e.caret.off, 5);
-        // And back.
-        let j = e.hanja_target().unwrap();
-        assert_eq!(j.list, vec!["대학"]);
-    }
-
-    #[test]
-    fn english_and_wrong_mode_before_the_caret() {
-        // An English word: Korean words for it.
-        let mut e = ed("우리 school");
-        let j = e.hanja_target().unwrap();
-        assert!(j.english);
-        assert_eq!((j.at.off, j.len, j.list[0].as_str()), (3, 6, "학교"));
-        // Keys typed in English mode: the Hangul they make.
-        let mut e = ed("우리 eogkr");
-        let j = e.hanja_target().unwrap();
-        assert_eq!(j.list, vec!["대학"]);
-        // 한/영 고침, both ways.
-        assert!(e.fix_input_mode());
-        assert_eq!(text(&e), "우리 대학\n");
-        let mut e = ed("ㅗ디ㅣㅐ");
-        assert!(e.fix_input_mode());
-        assert_eq!(text(&e), "hello\n");
-    }
-
-    #[test]
-    fn translations_go_in_place_or_below() {
-        let mut e = ed("안녕\n\n반가워");
-        let segs = e.translation_segments(true);
-        assert_eq!(segs.iter().map(|s| s.text.as_str()).collect::<Vec<_>>(), vec!["안녕", "반가워"]);
-        let done: Vec<_> = segs.iter().cloned().zip(["Hello".to_string(), "Nice to meet you".to_string()]).collect();
-        let mut below = ed("안녕\n\n반가워");
-        e.apply_translation(&done, false);
-        assert_eq!(text(&e), "Hello\n\nNice to meet you\n");
-        below.apply_translation(&done, true);
-        assert_eq!(text(&below), "안녕\nHello\n\n반가워\nNice to meet you\n");
-        // One undo step takes it all back.
-        assert!(e.undo());
-        assert_eq!(text(&e), "안녕\n\n반가워\n");
-        // Part of a paragraph.
-        let mut e = ed("나는 학생이다");
-        let p = e.caret.path.clone();
-        e.set_caret(Pos { path: p.clone(), off: 3 }, false);
-        e.set_caret(Pos { path: p, off: 6 }, true);
-        let segs = e.translation_segments(false);
-        assert_eq!((segs.len(), segs[0].text.as_str()), (1, "학생이"));
-        e.apply_translation(&[(segs[0].clone(), "student".into())], false);
-        assert_eq!(text(&e), "나는 student다\n");
-    }
-
-    #[test]
-    fn hanja_goes_through_the_selected_letters() {
-        let mut e = ed("우리 대학");
-        let p = e.caret.path.clone();
-        e.set_caret(Pos { path: p.clone(), off: 2 }, false);
-        e.set_caret(Pos { path: p.clone(), off: 5 }, true);
-        // " 대학" is no word: letter by letter, passing over the space.
-        let j = e.hanja_target().unwrap();
-        assert_eq!((j.at.off, j.end, j.word), (3, 5, false));
-        e.replace_text(&j.at, 1, "大");
-        let j = e.hanja_next(&p, j.at.off + 1, j.end).unwrap();
-        assert_eq!(j.at.off, 4);
-        e.replace_text(&j.at, 1, "學");
-        assert_eq!(text(&e), "우리 大學\n");
-        assert!(e.hanja_next(&p, 5, 5).is_none());
-        // Selecting just the word offers it whole.
-        e.set_caret(Pos { path: p.clone(), off: 3 }, false);
-        e.set_caret(Pos { path: p.clone(), off: 5 }, true);
-        assert!(e.hanja_target().unwrap().word);
     }
 
     #[test]

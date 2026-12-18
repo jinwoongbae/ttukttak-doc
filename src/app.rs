@@ -80,7 +80,7 @@ pub struct App {
     session: u64,
     last_autosave: Instant,
     /// 한자 변환 list: the letter's place and what it can become.
-    hanja_pick: Option<crate::entities::editor::HanjaJob>,
+    hanja_pick: Option<crate::features::hanja::model::HanjaJob>,
     /// The 번역 window, while open.
     tr: Option<TranslateUi>,
     /// Each translation service's key (kept encrypted on disk), model and
@@ -183,8 +183,8 @@ struct TranslateUi {
     before: Option<(crate::features::translate::api::Service, Vec<crate::features::translate::api::Setup>)>,
     key_input: String,
     error: String,
-    job: Option<(crate::features::translate::api::Job, Vec<crate::entities::editor::Segment>)>,
-    result: Option<Vec<(crate::entities::editor::Segment, String)>>,
+    job: Option<(crate::features::translate::api::Job, Vec<crate::features::translate::model::Segment>)>,
+    result: Option<Vec<(crate::features::translate::model::Segment, String)>>,
 }
 
 impl Drop for App {
@@ -996,7 +996,7 @@ impl App {
             });
         });
         if go {
-            let segs = self.ed.translation_segments(t.whole);
+            let segs = crate::features::translate::model::segments(&mut self.ed, t.whole);
             if segs.is_empty() {
                 t.error = "번역할 글이 없습니다".into();
             } else {
@@ -1011,7 +1011,7 @@ impl App {
             Some(2) => {
                 let res = t.result.take().unwrap_or_default();
                 let mut copy = Editor::new(self.ed.doc.clone());
-                copy.apply_translation(&res, false);
+                crate::features::translate::model::apply(&mut copy, &res, false);
                 let mut doc = copy.doc;
                 doc.path = None;
                 let lang = crate::features::translate::api::LANGUAGES[self.translate_lang].0;
@@ -1021,7 +1021,7 @@ impl App {
             }
             Some(below) => {
                 let res = t.result.take().unwrap_or_default();
-                self.ed.apply_translation(&res, below == 1);
+                crate::features::translate::model::apply(&mut self.ed, &res, below == 1);
                 self.after_edit();
                 close = true;
             }
@@ -1043,7 +1043,7 @@ impl App {
     }
 
     fn fix_input_mode(&mut self) {
-        if self.ed.fix_input_mode() {
+        if crate::features::han_eng_fix::model::fix_input_mode(&mut self.ed) {
             self.after_edit();
             self.status.clear();
         } else {
@@ -1052,7 +1052,7 @@ impl App {
     }
 
     fn open_hanja(&mut self) {
-        match self.ed.hanja_target() {
+        match crate::features::hanja::model::target(&mut self.ed) {
             Some(job) => self.pick_hanja(job),
             None => self.status = "한자로 바꿀 글자를 고르거나 그 뒤에 커서를 두고 한자 키나 F9를 누르세요".into(),
         }
@@ -1060,7 +1060,7 @@ impl App {
 
     /// Shows the list for the letter at `at`, which is selected meanwhile so
     /// it is plain which one is being changed.
-    fn pick_hanja(&mut self, job: crate::entities::editor::HanjaJob) {
+    fn pick_hanja(&mut self, job: crate::features::hanja::model::HanjaJob) {
         self.ed.set_caret(job.at.clone(), false);
         self.ed.set_caret(Pos { path: job.at.path.clone(), off: job.at.off + job.len }, true);
         self.hanja_pick = Some(job);
@@ -1079,7 +1079,7 @@ impl App {
             return;
         };
         // Skipping a word goes letter by letter instead; skipping a letter, on to the next.
-        let more = !job.english && (job.word || self.ed.hanja_next(&at.path, at.off + 1, end).is_some());
+        let more = !job.english && (job.word || crate::features::hanja::model::next(&self.ed, &at.path, at.off + 1, end).is_some());
         let to_hangul = from.chars().any(|c| crate::features::hanja::lib::reading(c).is_some());
         let pages = list.len().div_ceil(PER);
         let mut sel = self.hanja_sel.min(list.len() - 1);
@@ -1208,7 +1208,7 @@ impl App {
                 let n = c.chars().count();
                 let list: Vec<String> = crate::features::hanja::lib::word_candidates(c).into_iter().map(String::from).collect();
                 if !list.is_empty() {
-                    self.pick_hanja(crate::entities::editor::HanjaJob { at: at.clone(), len: n, list, end: at.off + n, word: true, english: false });
+                    self.pick_hanja(crate::features::hanja::model::HanjaJob { at: at.clone(), len: n, list, end: at.off + n, word: true, english: false });
                     close = false;
                 }
             }
@@ -1226,7 +1226,7 @@ impl App {
                 next_from = at.off + c.chars().count();
             }
             // Selected letters go one after another.
-            match self.ed.hanja_next(&at.path, next_from, end) {
+            match crate::features::hanja::model::next(&self.ed, &at.path, next_from, end) {
                 Some(next) => self.pick_hanja(next),
                 None => {
                     self.ed.set_caret(Pos { path: at.path.clone(), off: end }, false);
