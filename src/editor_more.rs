@@ -482,6 +482,33 @@ impl Editor {
     }
 }
 
+impl Editor {
+    /// The letter 한자 변환 works on: the one selected, or the one before
+    /// the caret; its place and what it can become.
+    pub fn hanja_target(&self) -> Option<(Pos, &'static [char])> {
+        let (path, off) = match self.anchor.as_ref().filter(|a| **a != self.caret) {
+            Some(a) if a.path == self.caret.path && a.off.abs_diff(self.caret.off) == 1 => (a.path.clone(), a.off.min(self.caret.off)),
+            Some(_) => return None,
+            None => (self.caret.path.clone(), self.caret.off.checked_sub(1)?),
+        };
+        let c = self.doc.para(&path)?.plain_text().chars().nth(off)?;
+        let list = crate::hanja::candidates(c);
+        (!list.is_empty()).then_some((Pos { path, off }, list))
+    }
+
+    /// Puts `c` in place of the letter at `at`, keeping its look; the caret goes after it.
+    pub fn replace_letter(&mut self, at: &Pos, c: char) {
+        self.begin(false);
+        let Some(p) = self.doc.para_mut(&at.path) else { return };
+        let cs = p.style_at(at.off + 1).unwrap_or(0);
+        p.delete(at.off, at.off + 1);
+        p.insert_text(at.off, &c.to_string(), cs);
+        self.anchor = None;
+        self.caret = Pos { path: at.path.clone(), off: at.off + 1 };
+        self.changed();
+    }
+}
+
 /// Letters in `text`: with spaces, and without spaces and line ends.
 pub fn count_letters(text: &str) -> (usize, usize) {
     let all = text.chars().filter(|&c| c != '\n' && c != '\u{FFFC}').count();

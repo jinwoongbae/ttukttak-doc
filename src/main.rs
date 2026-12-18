@@ -7,6 +7,7 @@ mod fontpick;
 mod fonts;
 #[cfg(test)]
 mod fuzz_tests;
+mod hanja;
 mod hwp;
 mod hwpx;
 mod hwpx_write;

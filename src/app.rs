@@ -79,6 +79,8 @@ pub struct App {
     /// This run's number, for its recovery copies, and when they were last written.
     session: u64,
     last_autosave: Instant,
+    /// 한자 변환 list: the letter's place and what it can become.
+    hanja_pick: Option<(Pos, &'static [char])>,
     /// Recovery copies left by a run that did not end cleanly, to offer back.
     recover: Vec<(PathBuf, Option<PathBuf>)>,
     dragging: bool,
@@ -178,6 +180,7 @@ impl App {
             painter: None,
             recent_files: cc.storage.and_then(|st| st.get_string("recent_files")).map(|v| v.split('\u{1f}').filter(|x| !x.is_empty()).map(PathBuf::from).collect()).unwrap_or_default(),
             hf_dlg: None,
+            hanja_pick: None,
             count_cache: (u64::MAX, None, String::new()),
             pic_drag: None,
             session: crate::recovery::session(),
@@ -495,6 +498,59 @@ impl App {
             }
             Some(false) => self.want_focus = true,
             None => self.hf_dlg = Some((h, f, n)),
+        }
+    }
+
+    fn open_hanja(&mut self) {
+        match self.ed.hanja_target() {
+            Some(t) => self.hanja_pick = Some(t),
+            None => self.status = "한자로 바꿀 글자 뒤에 커서를 두고 F9를 누르세요".into(),
+        }
+    }
+
+    /// The 한자 list by the caret: click, or press 1–9, to put one in.
+    fn hanja_window(&mut self, ctx: &egui::Context) {
+        let Some((at, list)) = self.hanja_pick.clone() else { return };
+        let near = self.caret_screen().map(|r| r.left_bottom() + Vec2::new(0.0, 4.0)).unwrap_or(Pos2::new(200.0, 200.0));
+        let mut chosen = None;
+        let mut close = ctx.input(|i| i.key_pressed(Key::Escape));
+        let keys = [Key::Num1, Key::Num2, Key::Num3, Key::Num4, Key::Num5, Key::Num6, Key::Num7, Key::Num8, Key::Num9];
+        for (i, k) in keys.iter().enumerate() {
+            if ctx.input(|inp| inp.key_pressed(*k)) && i < list.len() {
+                chosen = Some(list[i]);
+            }
+        }
+        let area = egui::Area::new(egui::Id::new("hanja")).order(egui::Order::Foreground).fixed_pos(near).show(ctx, |ui| {
+            egui::Frame::new().fill(theme::PANEL).stroke(Stroke::new(1.0, theme::BORDER)).corner_radius(8).inner_margin(8).show(ui, |ui| {
+                ui.set_max_width(9.0 * 40.0);
+                ui.label(egui::RichText::new("한자 고르기 (숫자 1–9, Esc: 닫기)").size(11.0).color(theme::TEXT_DIM));
+                egui::ScrollArea::vertical().max_height(220.0).show(ui, |ui| {
+                    egui::Grid::new("hanja-grid").spacing(egui::vec2(2.0, 2.0)).show(ui, |ui| {
+                        for (i, &c) in list.iter().enumerate() {
+                            let label = if i < 9 { format!("{c}\n{}", i + 1) } else { format!("{c}\n ") };
+                            let b = egui::Button::new(egui::RichText::new(label).size(15.0).color(theme::TEXT)).min_size(egui::vec2(38.0, 40.0));
+                            if ui.add(b).clicked() {
+                                chosen = Some(c);
+                            }
+                            if i % 9 == 8 {
+                                ui.end_row();
+                            }
+                        }
+                    });
+                });
+            });
+        });
+        if area.response.clicked_elsewhere() {
+            close = true;
+        }
+        if let Some(c) = chosen {
+            self.ed.replace_letter(&at, c);
+            self.after_edit();
+            close = true;
+        }
+        if close {
+            self.hanja_pick = None;
+            self.want_focus = true;
         }
     }
 
@@ -1094,6 +1150,7 @@ impl App {
                 self.painter = None;
                 self.status.clear();
             }
+            Key::F9 => self.open_hanja(),
             Key::B if cmd => self.toggle(|s| &mut s.bold),
             Key::I if cmd => self.toggle(|s| &mut s.italic),
             Key::U if cmd => self.toggle(|s| &mut s.underline),
@@ -1689,6 +1746,9 @@ impl App {
         if tool_button(ui, Icon::PageBreak, "쪽 나눔", "쪽 나누기: 여기서 다음 쪽으로 넘기기 (Ctrl+Enter)").clicked() {
             self.page_break();
         }
+        if tool_button(ui, Icon::Hanja, "한자", "한자로 바꾸기 (F9): 커서 앞 글자(또는 고른 한 글자)를 한자로, 한자는 한글로").clicked() {
+            self.open_hanja();
+        }
         let resp = tool_button(ui, Icon::Symbol, "기호", "특수 문자: 기호, 원 숫자, 단위 넣기");
         egui::Popup::from_toggle_button_response(&resp).id(egui::Id::new("symbols")).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
             if let Some(t) = symbol_panel(ui, &mut self.symbol_tab, &mut self.recent_symbols) {
@@ -2114,7 +2174,7 @@ impl App {
                 self.ed.paint_style(&st);
                 self.status.clear();
             }
-            if focused && !self.confirm_close && !self.confirm_lossy && !self.choose_format && self.page_dlg.is_none() && self.hf_dlg.is_none() && self.recover.is_empty() && !self.picker.is_open() {
+            if focused && !self.confirm_close && !self.confirm_lossy && !self.choose_format && self.page_dlg.is_none() && self.hf_dlg.is_none() && self.recover.is_empty() && self.hanja_pick.is_none() && !self.picker.is_open() {
                 self.handle_keys(ctx);
             }
         });
@@ -2417,6 +2477,7 @@ impl eframe::App for App {
         self.format_window(&ctx);
         self.lossy_window(&ctx);
         self.header_window(&ctx);
+        self.hanja_window(&ctx);
         self.recover_window(&ctx);
         self.autosave();
         self.page_window(&ctx);

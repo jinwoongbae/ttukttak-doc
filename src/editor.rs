@@ -1415,6 +1415,20 @@ mod tests {
     }
 
     #[test]
+    fn hanja_turns_the_letter_before_the_caret() {
+        let mut e = ed("대학");
+        let (at, list) = e.hanja_target().unwrap();
+        assert_eq!(at.off, 1);
+        assert!(list.contains(&'學'));
+        e.replace_letter(&at, '學');
+        assert_eq!(text(&e), "대學\n");
+        let (at, list) = e.hanja_target().unwrap();
+        assert_eq!(list, &['학']);
+        e.replace_letter(&at, list[0]);
+        assert_eq!(text(&e), "대학\n");
+    }
+
+    #[test]
     fn lists_continue_and_end_with_enter() {
         let mut e = ed("사과");
         e.toggle_list(ListKind::Number);

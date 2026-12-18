@@ -41,6 +41,10 @@ PC에 없는 글꼴은 비슷한 글꼴로 대신합니다. 함초롬바탕·한
 
 함께 설치되는 글꼴(모두 SIL Open Font License 1.1): 나눔고딕, 나눔명조, 나눔고딕코딩, 나눔손글씨 펜, Noto Sans KR, Noto Serif KR, 고운바탕, 고운돋움, IBM Plex Sans KR, 검은고딕(Black Han Sans), 도현, Carlito, Caladea, Tinos, Cousine. 목록과 받는 곳은 `scripts/fonts.txt`, 라이선스는 설치 폴더의 `fonts\licenses`에 있습니다. 저장소에는 넣지 않고 `scripts\fetch_fonts.ps1`이 받아서 해시로 확인합니다.
 
+### 한자 변환
+
+글자 뒤에서 F9(또는 툴바의 "한자")를 누르면 그 음의 한자 목록이 뜨고, 숫자 1–9나 클릭으로 바꿉니다. 한자 뒤에서 누르면 한글로 돌아갑니다. 한 글자씩 바꿉니다. 자료는 유니코드 문자 데이터베이스(Unihan)의 kHangul 읽기에서 만든 `src/hanja.txt`입니다(© Unicode, Inc., [Unicode License](https://www.unicode.org/terms_of_use.html)). 다시 만들려면 `python scripts/make_hanja.py Unihan.zip`.
+
 ## 배포용 묶음 만들기
 
 ```
