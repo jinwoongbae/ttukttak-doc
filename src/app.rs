@@ -2397,6 +2397,9 @@ impl eframe::App for App {
                 ctx.memory_mut(|m| m.request_focus(egui::Id::new("document")));
             }
         }
+        if self.frames == 5 && self.capture.is_some() && std::env::var("TTDOC_SHOW").as_deref() == Ok("hanja") {
+            self.open_hanja();
+        }
         if let Some(out) = self.capture.clone() {
             self.allow_close = true;
             if self.frames == 45 {
