@@ -456,3 +456,34 @@ pub fn keep_color(mine: &mut Vec<Color>, c: Color) {
         }
     }
 }
+
+/// The colours the 글자 색 / 형광펜 buttons put on, colours used lately and
+/// the user's own ("내 색"); the last two are kept between runs.
+pub struct Pens {
+    pub text: Option<Color>,
+    pub marker: Option<Color>,
+    pub recent: Vec<Color>,
+    pub mine: Vec<Color>,
+}
+
+impl Pens {
+    pub fn load(storage: Option<&dyn eframe::Storage>) -> Pens {
+        let get = |k: &str| storage.and_then(|st| st.get_string(k)).map(|v| super::lib::parse_colors(&v)).unwrap_or_default();
+        Pens { text: Some(Color(255, 0, 0)), marker: Some(Color(255, 255, 0)), recent: get("recent_colors"), mine: get("my_colors") }
+    }
+
+    pub fn save(&self, storage: &mut dyn eframe::Storage) {
+        storage.set_string("my_colors", super::lib::hex_list(&self.mine));
+        storage.set_string("recent_colors", super::lib::hex_list(&self.recent));
+    }
+
+    /// The 글자 색 or 형광펜 button with its palette; `current` is the colour
+    /// here. Some(colour) when one was put on (None: taken off).
+    pub fn button(&mut self, ui: &mut egui::Ui, kind: Ink, current: Option<Color>, tip: &str) -> Option<Option<Color>> {
+        let pen = match kind {
+            Ink::Text => &mut self.text,
+            Ink::Marker => &mut self.marker,
+        };
+        color_button(ui, kind, pen, &mut self.recent, &mut self.mine, current, tip)
+    }
+}

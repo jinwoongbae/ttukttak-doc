@@ -75,3 +75,26 @@ pub fn symbol_panel(ui: &mut egui::Ui, tab: &mut usize, recent: &mut Vec<String>
     }
     out
 }
+
+/// The panel's page and the symbols put in lately (kept between runs).
+#[derive(Default)]
+pub struct Symbols {
+    tab: usize,
+    recent: Vec<String>,
+}
+
+impl Symbols {
+    pub fn load(storage: Option<&dyn eframe::Storage>) -> Symbols {
+        let recent = storage.and_then(|st| st.get_string("recent_symbols")).map(|v| v.split('\u{1f}').filter(|x| !x.is_empty()).map(String::from).collect()).unwrap_or_default();
+        Symbols { tab: 0, recent }
+    }
+
+    pub fn save(&self, storage: &mut dyn eframe::Storage) {
+        storage.set_string("recent_symbols", self.recent.join("\u{1f}"));
+    }
+
+    /// The panel; the symbol clicked, to put in.
+    pub fn panel(&mut self, ui: &mut egui::Ui) -> Option<String> {
+        symbol_panel(ui, &mut self.tab, &mut self.recent)
+    }
+}

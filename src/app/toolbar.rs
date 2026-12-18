@@ -3,6 +3,12 @@
 use super::*;
 
 impl App {
+    pub(super) fn step_size(&mut self, up: bool, by_point: bool) {
+        let cur = self.ed.doc.char_styles[self.ed.style_shown()].size;
+        let v = crate::features::font_size::model::step(cur, up, by_point);
+        self.ed.restyle(&|s| s.size = v);
+    }
+
     /// One row that scrolls sideways, or (with "툴바 펼쳐 보기") rows that
     /// wrap; the box to switch shows when the row does not fit.
     pub(super) fn toolbar(&mut self, ui: &mut egui::Ui) {
@@ -103,13 +109,13 @@ impl App {
                     if tool_button(ui, Icon::Find, "찾기", "찾기·바꾸기 (Ctrl+F)").clicked() {
                         self.open_find();
                     }
-                    let on = self.painter.is_some();
+                    let on = self.painter.is_on();
                     let r = tool_button(ui, Icon::Painter, "모양 복사", "모양 복사: 지금 글자의 모양을 집어서, 다음에 끌어서 고른 글자에 입힙니다 (Esc: 그만두기)");
                     if on {
                         ui.painter().rect_stroke(r.rect, 4.0, Stroke::new(1.5, theme::ACCENT), egui::StrokeKind::Inside);
                     }
                     if r.clicked() {
-                        self.painter = if on { None } else { Some(self.ed.doc.char_styles[self.ed.style_shown()].clone()) };
+                        self.painter.toggle(&self.ed);
                         self.status = if on { String::new() } else { "모양 복사: 모양을 입힐 글자를 끌어서 고르세요 (Esc: 그만두기)".into() };
                     }
                     if tool_button(ui, Icon::ClearFormat, "서식 지우기", "서식 지우기 (Ctrl+Space): 고른 글자를 기본 모양으로 (글꼴은 그대로)").clicked() {
@@ -178,13 +184,13 @@ impl App {
                 if let Some(font) = self.picker.combo(ui, &mut self.fonts, &cs.font, &in_doc, egui::vec2(font_w, BTN.y)) {
                     self.set_font(font);
                 }
-                let sizes = [8.0, 9.0, 10.0, 11.0, 12.0, 14.0, 16.0, 18.0, 20.0, 24.0, 28.0, 32.0, 36.0, 48.0, 72.0];
-                let mut pick = self.size_box(ui, &cs, &sizes, size_w);
+                use crate::features::font_size::model::{SIZES, step};
+                let mut pick = self.size_box.show(ui, cs.size, &SIZES, size_w);
                 if size_step_button(ui, true, "글자 크게").clicked() {
-                    pick = Some(sizes.iter().copied().find(|v| *v > cs.size + 0.05).unwrap_or(cs.size + 10.0));
+                    pick = Some(step(cs.size, true, false));
                 }
                 if size_step_button(ui, false, "글자 작게").clicked() {
-                    pick = Some(sizes.iter().rev().copied().find(|v| *v < cs.size - 0.05).unwrap_or((cs.size - 1.0).max(1.0)));
+                    pick = Some(step(cs.size, false, false));
                 }
                 if let Some(v) = pick {
                     self.ed.restyle(&|s| s.size = v);
@@ -214,83 +220,15 @@ impl App {
                     self.ed.restyle(&|s| s.vert = if sub { 0 } else { -1 });
                 }
                 ui.add_space(GAP);
-                if let Some(col) = color_button(ui, Ink::Text, &mut self.pen_text, &mut self.recent_colors, &mut self.my_colors, Some(cs.color), "글자 색") {
+                if let Some(col) = self.pens.button(ui, Ink::Text, Some(cs.color), "글자 색") {
                     let col = col.unwrap_or(Color(0, 0, 0));
                     self.ed.restyle(&|s| s.color = col);
                 }
-                if let Some(col) = color_button(ui, Ink::Marker, &mut self.pen_marker, &mut self.recent_colors, &mut self.my_colors, cs.highlight, "형광펜") {
+                if let Some(col) = self.pens.button(ui, Ink::Marker, cs.highlight, "형광펜") {
                     self.ed.restyle(&|s| s.highlight = col);
                 }
             });
         });
-    }
-
-    /// The size field and its list as one box: type a number, or ▾ for the list.
-    pub(super) fn size_box(&mut self, ui: &mut egui::Ui, cs: &CharStyle, sizes: &[f32], w: f32) -> Option<f32> {
-        let (rect, _) = ui.allocate_exact_size(egui::vec2(w, BTN.y), Sense::hover());
-        let arrow = Rect::from_min_max(egui::pos2(rect.right() - 18.0, rect.top()), rect.max);
-        let field = Rect::from_min_max(rect.min, egui::pos2(arrow.left(), rect.bottom()));
-        let arrow_resp = ui.interact(arrow, egui::Id::new("size-arrow"), Sense::click());
-        let editing = ui.memory(|m| m.has_focus(egui::Id::new("size")));
-        let open = egui::Popup::is_id_open(ui.ctx(), egui::Id::new("size-list"));
-        let p = ui.painter();
-        let field_hot = ui.rect_contains_pointer(field);
-        p.rect_filled(rect, 4.0, if editing { theme::PANEL_DARK } else { ui.visuals().widgets.inactive.weak_bg_fill });
-        let edge = if editing { theme::ACCENT } else if field_hot || arrow_resp.hovered() || open { Color32::from_rgb(72, 78, 88) } else { Color32::TRANSPARENT };
-        p.rect_stroke(rect, 4.0, Stroke::new(1.0, edge), egui::StrokeKind::Inside);
-        if arrow_resp.hovered() || open {
-            p.rect_filled(arrow.shrink(1.0), egui::CornerRadius { nw: 0, sw: 0, ne: 3, se: 3 }, theme::HOVER);
-        }
-        p.vline(arrow.left(), rect.y_range().shrink(5.0), Stroke::new(1.0, Color32::from_rgb(64, 70, 80)));
-        let c = arrow.center();
-        p.add(egui::Shape::convex_polygon(vec![c + egui::vec2(-4.0, -2.0), c + egui::vec2(4.0, -2.0), c + egui::vec2(0.0, 3.0)], if arrow_resp.hovered() || open { Color32::WHITE } else { theme::TEXT_DIM }, Stroke::NONE));
-        if !editing {
-            self.size_text = trim_num(cs.size);
-        }
-        // Its own child area, so the field can't take more room than the box gives it.
-        let line = Rect::from_center_size(field.center() - egui::vec2(0.0, 4.0), egui::vec2(field.width() - 4.0, 18.0));
-        let mut child = ui.new_child(egui::UiBuilder::new().max_rect(line).layout(egui::Layout::left_to_right(egui::Align::Center)));
-        let r = child
-            .add(egui::TextEdit::singleline(&mut self.size_text).id(egui::Id::new("size")).frame(egui::Frame::NONE).margin(egui::Margin::ZERO).desired_width(line.width()).horizontal_align(egui::Align::Center).font(egui::FontId::proportional(13.5)))
-            .on_hover_text("글자 크기 (pt)");
-        let mut pick = None;
-        if r.lost_focus() {
-            // Escape cancels; an unchanged number changes nothing.
-            let escaped = ui.input(|i| i.key_pressed(Key::Escape));
-            if let Ok(v) = self.size_text.trim().parse::<f32>()
-                && !escaped
-                && (v.clamp(1.0, 400.0) - cs.size).abs() > 0.001
-            {
-                pick = Some(v.clamp(1.0, 400.0));
-            }
-            self.size_text = trim_num(cs.size);
-            // Back to typing in the document with the new size.
-            if ui.input(|i| i.key_pressed(Key::Enter)) {
-                ui.memory_mut(|m| m.request_focus(egui::Id::new("document")));
-            }
-        }
-        let arrow_resp = arrow_resp.on_hover_text("글자 크기 목록");
-        egui::Popup::from_toggle_button_response(&arrow_resp).id(egui::Id::new("size-list")).align(egui::RectAlign::BOTTOM_START).show(|ui| {
-            ui.set_width(w - 8.0);
-            ui.spacing_mut().item_spacing.y = 0.0;
-            egui::ScrollArea::vertical().max_height(360.0).show(ui, |ui| {
-                for &v in sizes {
-                    let (row, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 24.0), Sense::click());
-                    let cur = (cs.size - v).abs() < 0.05;
-                    if cur {
-                        ui.painter().rect_filled(row, 4.0, theme::ACCENT_DIM);
-                    } else if resp.hovered() {
-                        ui.painter().rect_filled(row, 4.0, theme::HOVER);
-                    }
-                    ui.painter().text(row.center(), egui::Align2::CENTER_CENTER, trim_num(v), egui::FontId::proportional(13.0), if cur || resp.hovered() { Color32::WHITE } else { theme::TEXT });
-                    if resp.clicked() {
-                        pick = Some(v);
-                        ui.close();
-                    }
-                }
-            });
-        });
-        pick
     }
 
     pub(super) fn para_group(&mut self, ui: &mut egui::Ui) {
@@ -362,97 +300,10 @@ impl App {
     pub(super) fn insert_group(&mut self, ui: &mut egui::Ui) {
         let resp = tool_button(ui, Icon::Table, "표", "표 만들기와 고치기");
         egui::Popup::from_toggle_button_response(&resp).id(egui::Id::new("table-menu")).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
-            const CELL: f32 = 22.0;
-            let (rows, cols) = (8usize, 10usize);
-            let width = cols as f32 * CELL;
-            ui.set_width(width);
-            ui.spacing_mut().item_spacing.y = 6.0;
-            section_title(ui, "표 만들기");
-            // Hover a size on the grid, click to make it.
-            let (rect, gr) = ui.allocate_exact_size(egui::vec2(width, rows as f32 * CELL), Sense::click());
-            let hover = gr.hover_pos().map(|p| ((((p.y - rect.top()) / CELL) as usize + 1).min(rows), (((p.x - rect.left()) / CELL) as usize + 1).min(cols)));
-            let p = ui.painter();
-            for r in 0..rows {
-                for c in 0..cols {
-                    let cr = Rect::from_min_size(rect.min + egui::vec2(c as f32 * CELL, r as f32 * CELL), egui::vec2(CELL, CELL)).shrink(2.0);
-                    let on = hover.is_some_and(|(hr, hc)| r < hr && c < hc);
-                    p.rect_filled(cr, 3.0, if on { theme::ACCENT_DIM } else { Color32::from_rgb(42, 46, 53) });
-                    p.rect_stroke(cr, 3.0, Stroke::new(1.0, if on { theme::ACCENT } else { Color32::from_rgb(56, 61, 70) }), egui::StrokeKind::Inside);
-                }
-            }
-            let label = match hover {
-                Some((hr, hc)) => format!("{hr} 줄 × {hc} 칸"),
-                None => "칸 위에 마우스를 올려 크기 고르기".into(),
-            };
-            ui.vertical_centered(|ui| {
-                ui.label(egui::RichText::new(label).size(13.0).color(if hover.is_some() { Color32::WHITE } else { theme::TEXT_DIM }));
-            });
-            if gr.clicked()
-                && let Some((hr, hc)) = hover
-            {
-                self.ed.insert_table(hr, hc);
-                self.after_edit();
-                ui.close();
-            }
-            // Bigger than the grid: type the size.
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 4.0;
-                ui.add_sized([58.0, 26.0], egui::DragValue::new(&mut self.new_table.0).range(1..=200).suffix(" 줄"));
-                ui.label(egui::RichText::new("×").color(theme::TEXT_DIM));
-                ui.add_sized([58.0, 26.0], egui::DragValue::new(&mut self.new_table.1).range(1..=60).suffix(" 칸"));
-                let w = ui.available_width();
-                if ui.add_sized([w, 26.0], egui::Button::new(egui::RichText::new("만들기").color(Color32::WHITE)).fill(theme::ACCENT_DIM).stroke(Stroke::new(1.0, theme::ACCENT))).clicked() {
-                    self.ed.insert_table(self.new_table.0, self.new_table.1);
-                    self.after_edit();
-                    ui.close();
-                }
-            });
-            ui.separator();
-            section_title(ui, "표 고치기");
-            let inside = self.ed.in_table();
-            let mut act = |ui: &mut egui::Ui, label: &str, danger: bool, f: fn(&mut Editor)| {
-                let (r, resp) = ui.allocate_exact_size(egui::vec2((width - 4.0) / 2.0, 26.0), if inside { Sense::click() } else { Sense::hover() });
-                let p = ui.painter();
-                if inside && resp.hovered() {
-                    p.rect_filled(r, 4.0, if danger { Color32::from_rgb(92, 40, 44) } else { theme::HOVER });
-                }
-                let col = if !inside {
-                    Color32::from_rgb(92, 98, 108)
-                } else if danger {
-                    Color32::from_rgb(240, 130, 130)
-                } else {
-                    theme::TEXT
-                };
-                p.text(egui::pos2(r.left() + 8.0, r.center().y), egui::Align2::LEFT_CENTER, label, egui::FontId::proportional(12.5), col);
-                if inside && resp.clicked() {
-                    f(&mut self.ed);
-                    self.scroll_to_caret = true;
-                    ui.close();
-                }
-            };
-            ui.spacing_mut().item_spacing = egui::vec2(4.0, 2.0);
-            for (l, r) in [
-                (("위에 줄 넣기", false, (|e| e.add_row(false)) as fn(&mut Editor)), ("왼쪽에 칸 넣기", false, (|e| e.add_col(false)) as fn(&mut Editor))),
-                (("아래에 줄 넣기", false, |e| e.add_row(true)), ("오른쪽에 칸 넣기", false, |e| e.add_col(true))),
-                (("줄 지우기", true, |e| e.delete_row()), ("칸 지우기", true, |e| e.delete_col())),
-            ] {
-                ui.horizontal(|ui| {
-                    act(ui, l.0, l.1, l.2);
-                    act(ui, r.0, r.1, r.2);
-                });
-            }
-            ui.horizontal(|ui| {
-                act(ui, "칸 합치기", false, |e| {
-                    e.merge_cells();
-                });
-                act(ui, "칸 나누기", false, |e| {
-                    e.split_cell();
-                });
-            });
-            ui.horizontal(|ui| act(ui, "표 지우기", true, |e| e.delete_table()));
-            if !inside {
-                ui.add_space(2.0);
-                ui.label(egui::RichText::new("표 안을 누른 뒤 열면 고칠 수 있습니다").size(11.0).color(theme::TEXT_DIM));
+            match self.table.menu(ui, &mut self.ed) {
+                Some(crate::features::table::ui::Done::Made) => self.after_edit(),
+                Some(crate::features::table::ui::Done::Changed) => self.scroll_to_caret = true,
+                None => {}
             }
         });
         if tool_button(ui, Icon::Picture, "그림", "그림 넣기 (png, jpg, bmp, gif)").clicked() {
@@ -466,7 +317,7 @@ impl App {
         }
         let resp = tool_button(ui, Icon::Symbol, "기호", "특수 문자: 기호, 원 숫자, 단위 넣기");
         egui::Popup::from_toggle_button_response(&resp).id(egui::Id::new("symbols")).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
-            if let Some(t) = symbol_panel(ui, &mut self.symbol_tab, &mut self.recent_symbols) {
+            if let Some(t) = self.symbols.panel(ui) {
                 self.ed.insert(&t);
                 self.after_edit();
                 self.doc_focus = true;
@@ -483,57 +334,19 @@ impl App {
         });
     }
 
-    pub(super) fn step_size(&mut self, up: bool, by_point: bool) {
-        let cur = self.ed.doc.char_styles[self.ed.style_shown()].size;
-        let sizes = [8.0, 9.0, 10.0, 11.0, 12.0, 14.0, 16.0, 18.0, 20.0, 24.0, 28.0, 32.0, 36.0, 48.0, 72.0];
-        let v: f32 = if by_point {
-            if up { cur + 1.0 } else { (cur - 1.0).max(1.0) }
-        } else if up {
-            sizes.iter().copied().find(|v| *v > cur + 0.05).unwrap_or(cur + 10.0)
-        } else {
-            sizes.iter().rev().copied().find(|v| *v < cur - 0.05).unwrap_or((cur - 1.0).max(1.0))
-        };
-        self.ed.restyle(&|s| s.size = v);
-    }
-
     pub(super) fn insert_picture(&mut self) {
-        let Some(path) = rfd::FileDialog::new().add_filter("그림", &["png", "jpg", "jpeg", "bmp", "gif"]).pick_file() else { return };
-        let bytes = match std::fs::read(&path) {
-            Ok(b) => b,
+        use crate::features::insert_picture::{model, ui};
+        let Some(path) = ui::pick_file() else { return };
+        let pic = match model::read(&path) {
+            Ok(p) => p,
             Err(e) => {
-                self.status = format!("그림을 읽지 못했습니다: {e}");
+                self.status = e;
                 return;
             }
         };
-        let reader = match image::ImageReader::new(std::io::Cursor::new(&bytes)).with_guessed_format() {
-            Ok(r) => r,
-            Err(e) => {
-                self.status = format!("그림을 읽지 못했습니다: {e}");
-                return;
-            }
-        };
-        let ext = match reader.format() {
-            Some(image::ImageFormat::Png) => "png",
-            Some(image::ImageFormat::Jpeg) => "jpg",
-            Some(image::ImageFormat::Bmp) => "bmp",
-            Some(image::ImageFormat::Gif) => "gif",
-            _ => {
-                self.status = "png, jpg, bmp, gif 그림만 넣을 수 있습니다".into();
-                return;
-            }
-        };
-        let Ok((pw, ph)) = reader.into_dimensions() else {
-            self.status = "그림 크기를 알 수 없습니다".into();
-            return;
-        };
-        // Pixels at 96 dpi, made smaller to fit the text width and most of a page.
-        let (mut w, mut h) = (pw as f32 * 0.75, ph as f32 * 0.75);
         let page = &self.ed.doc.sections[self.ed.caret.path.0[0]].page;
-        let max_h = (page.height - page.top - page.bottom) * 0.8;
-        let k = (self.ed.room_here() / w).min(max_h / h).min(1.0);
-        w *= k;
-        h *= k;
-        let i = self.ed.insert_picture(bytes, ext, w.max(1.0), h.max(1.0));
+        let (w, h) = model::fit(pic.size, self.ed.room_here(), page);
+        let i = self.ed.insert_picture(pic.bytes, pic.ext, w, h);
         // An undo may have dropped a picture that had this number.
         self.renderer.forget_image(i);
         self.after_edit();

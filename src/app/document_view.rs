@@ -1,6 +1,7 @@
 //! The pages on screen: drawing them, the caret, the mouse.
 
 use super::*;
+use crate::features::picture_size::ui as picture_size;
 
 impl App {
     pub(super) fn scale(&self) -> f32 {
@@ -250,36 +251,10 @@ impl App {
                 ctx.request_repaint_after(std::time::Duration::from_millis(530));
             }
             // A selected picture: a frame, and a handle at its corner to resize it.
-            if let Some((ppath, poff)) = self.selected_picture()
-                && let Some((page, b)) = self.picture_box(&ppath, poff)
-                && let Some(pr) = self.page_rects.get(page).copied()
-            {
-                let sr = Rect::from_min_max(pr.min + b.min.to_vec2() * s, pr.min + b.max.to_vec2() * s);
-                painter.rect_stroke(sr, 0.0, Stroke::new(1.0, theme::ACCENT), egui::StrokeKind::Outside);
-                let hr = Rect::from_center_size(sr.right_bottom(), Vec2::splat(10.0));
-                let h = ui.interact(hr, id.with("pic-handle"), Sense::drag()).on_hover_cursor(egui::CursorIcon::ResizeNwSe);
-                painter.rect_filled(hr, 2.0, Color32::WHITE);
-                painter.rect_stroke(hr, 2.0, Stroke::new(1.5, theme::ACCENT), egui::StrokeKind::Inside);
-                if h.drag_started() {
-                    self.pic_drag = Some((ppath.clone(), poff, b.height() / b.width().max(1.0), true));
-                }
-                if h.dragged()
-                    && let Some(p) = h.interact_pointer_pos()
-                    && let Some((dp, doff, aspect, first)) = self.pic_drag.clone()
-                {
-                    // Not wider than the text (or cell) it sits in.
-                    let room = self.ed.room_here();
-                    let w = ((p.x - sr.left()) / s).clamp(8.0, room);
-                    self.ed.set_picture_size(&dp, doff, w, w * aspect, first);
-                    self.pic_drag = Some((dp, doff, aspect, false));
-                }
-                if h.drag_stopped() {
-                    self.pic_drag = None;
-                }
-            }
+            self.pic_handle.show(ui, &painter, id.with("pic-handle"), &mut self.ed, &self.layout, &self.page_rects, s);
             // Mouse.
             if let Some(pos) = resp.interact_pointer_pos()
-                && self.pic_drag.is_none()
+                && !self.pic_handle.dragging()
             {
                 let shift = ui.input(|i| i.modifiers.shift);
                 if resp.drag_started() || resp.clicked() || (resp.dragged() && self.dragging) {
@@ -303,7 +278,7 @@ impl App {
                             if resp.clicked() && !shift {
                                 let path = self.layout.lines[li].path.clone();
                                 for o in [off, off.saturating_sub(1)] {
-                                    if let Some((pg, b)) = self.picture_box(&path, o)
+                                    if let Some((pg, b)) = picture_size::picture_box(&self.ed, &self.layout, &path, o)
                                         && pg == pi
                                         && b.contains(Pos2::new(x, yy))
                                     {
@@ -329,9 +304,8 @@ impl App {
             // 모양 복사: the style picked up goes on what was just selected.
             if (resp.drag_stopped() || resp.double_clicked() || resp.triple_clicked())
                 && self.ed.selection().is_some()
-                && let Some(st) = self.painter.take()
+                && self.painter.apply(&mut self.ed)
             {
-                self.ed.paint_style(&st);
                 self.status.clear();
             }
             if focused && !self.confirm_close && !self.confirm_lossy && !self.choose_format && self.page_dlg.is_none() && self.hf_dlg.is_none() && self.recover.is_empty() && !self.hanja.is_open() && !self.translate.is_open() && !self.picker.is_open() {
@@ -341,18 +315,4 @@ impl App {
         let _ = caret_rect;
     }
 
-    /// Where the picture at `off` is drawn: its page and box on the page.
-    pub(super) fn picture_box(&self, path: &ParaPath, off: usize) -> Option<(usize, Rect)> {
-        let (w, h) = self.ed.picture_at(path, off)?;
-        let li = self.layout.line_index(path, off)?;
-        let l = &self.layout.lines[li];
-        let x = *l.xs.get(off.checked_sub(l.start)?)?;
-        Some((l.page, Rect::from_min_size(Pos2::new(x, l.baseline - h), Vec2::new(w, h))))
-    }
-
-    /// The picture the selection is exactly, if it is one.
-    pub(super) fn selected_picture(&mut self) -> Option<(ParaPath, usize)> {
-        let (a, b) = self.ed.selection()?;
-        (a.path == b.path && b.off == a.off + 1 && self.ed.picture_at(&a.path, a.off).is_some()).then_some((a.path, a.off))
-    }
 }

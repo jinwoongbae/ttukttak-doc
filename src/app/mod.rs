@@ -23,9 +23,8 @@ use crate::entities::document::model::*;
 use crate::entities::document::render::Renderer;
 use crate::features::hanja::ui::hanja_key_pressed;
 use crate::features::insert_date::ui::date_panel;
-use crate::features::insert_symbol::ui::symbol_panel;
 use crate::features::page_setup::model::*;
-use crate::features::text_color::lib::{hex_list, parse_colors};
+use crate::features::text_color::lib::parse_colors;
 use crate::features::text_color::ui::*;
 use crate::shared::lib::text::trim_num;
 use crate::shared::ui::controls::*;
@@ -82,15 +81,15 @@ pub struct App {
     view_h: f32,
     /// Asking before overwriting a file with things the program drops.
     confirm_lossy: bool,
-    /// 모양 복사: the style picked up, until it is put on the next selection.
-    painter: Option<CharStyle>,
+    /// 모양 복사.
+    painter: crate::features::format_painter::model::FormatPainter,
     /// Files opened or saved lately, newest first.
     recent_files: Vec<PathBuf>,
     /// The 머리말·꼬리말 window: header, footer, page number place.
     hf_dlg: Option<crate::features::header_footer::ui::Dialog>,
     status_bar: crate::widgets::status_bar::StatusBar,
-    /// A picture being resized by its handle: where it is, its shape, whether a move happened yet.
-    pic_drag: Option<(ParaPath, usize, f32, bool)>,
+    /// The selected picture's resize handle.
+    pic_handle: crate::features::picture_size::ui::PictureHandle,
     /// This run's number, for its recovery copies, and when they were last written.
     session: u64,
     last_autosave: Instant,
@@ -108,15 +107,10 @@ pub struct App {
     confirm_close: bool,
     /// What to do once the "save first?" question is answered.
     pending: Option<Pending>,
-    /// The colours the 글자 색 / 형광펜 buttons put on, and colours used lately.
-    pen_text: Option<Color>,
-    pen_marker: Option<Color>,
-    recent_colors: Vec<Color>,
-    /// Colours the user keeps ("내 색"), saved between runs.
-    my_colors: Vec<Color>,
-    /// The 특수 문자 panel's page and the symbols put in lately.
-    symbol_tab: usize,
-    recent_symbols: Vec<String>,
+    /// The 글자 색 / 형광펜 buttons' colours.
+    pens: crate::features::text_color::ui::Pens,
+    /// The 특수 문자 panel.
+    symbols: crate::features::insert_symbol::ui::Symbols,
     /// The 쪽 설정 window, while open.
     page_dlg: Option<PageDlg>,
     /// The "save as which kind?" window is open.
@@ -132,7 +126,7 @@ pub struct App {
     allow_close: bool,
     /// Pages' top-left on screen in the last frame, for mouse hits.
     page_rects: Vec<Rect>,
-    size_text: String,
+    size_box: crate::features::font_size::ui::SizeBox,
     /// `--capture`: save a frame here, then quit.
     pub capture: Option<PathBuf>,
     /// `--type`: text typed in at the start (for checking).
@@ -140,7 +134,7 @@ pub struct App {
     frames: u32,
     /// The find bar: shown, query, replacement.
     find: Option<crate::features::find_replace::ui::FindBar>,
-    new_table: (usize, usize),
+    table: crate::features::table::ui::TableMenu,
     /// The document had the keyboard; toolbar clicks give it back.
     doc_focus: bool,
     /// All tabs; the active one (`cur`) is `None` here, its state is in the fields above.
@@ -198,7 +192,7 @@ impl App {
             clip: None,
             view_h: 600.0,
             confirm_lossy: false,
-            painter: None,
+            painter: Default::default(),
             recent_files: cc.storage.and_then(|st| st.get_string("recent_files")).map(|v| v.split('\u{1f}').filter(|x| !x.is_empty()).map(PathBuf::from).collect()).unwrap_or_default(),
             hf_dlg: None,
             hanja: Default::default(),
@@ -206,7 +200,7 @@ impl App {
             toolbar_overflow: false,
             translate: crate::features::translate::ui::Translate::load(cc.storage),
             status_bar: Default::default(),
-            pic_drag: None,
+            pic_handle: Default::default(),
             session: crate::features::recovery::model::session(),
             last_autosave: Instant::now(),
             recover: crate::features::recovery::model::leftovers(),
@@ -215,24 +209,20 @@ impl App {
             pending: None,
             choose_format: false,
             page_dlg: None,
-            symbol_tab: 0,
-            recent_symbols: cc.storage.and_then(|st| st.get_string("recent_symbols")).map(|v| v.split('\u{1f}').filter(|x| !x.is_empty()).map(String::from).collect()).unwrap_or_default(),
-            pen_text: Some(Color(255, 0, 0)),
-            pen_marker: Some(Color(255, 255, 0)),
-            recent_colors: cc.storage.and_then(|st| st.get_string("recent_colors")).map(|v| parse_colors(&v)).unwrap_or_default(),
-            my_colors: cc.storage.and_then(|st| st.get_string("my_colors")).map(|v| parse_colors(&v)).unwrap_or_default(),
+            symbols: crate::features::insert_symbol::ui::Symbols::load(cc.storage),
+            pens: crate::features::text_color::ui::Pens::load(cc.storage),
             after_save: None,
             want_focus: true,
             interrupt_ime: false,
             committed: None,
             allow_close: false,
             page_rects: Vec::new(),
-            size_text: String::new(),
+            size_box: Default::default(),
             capture: None,
             script: None,
             frames: 0,
             find: None,
-            new_table: (3, 3),
+            table: Default::default(),
             doc_focus: false,
             tabs: vec![None],
             cur: 0,
@@ -328,9 +318,8 @@ impl eframe::App for App {
             return;
         }
         storage.set_string("font_favorites", self.picker.saved());
-        storage.set_string("my_colors", hex_list(&self.my_colors));
-        storage.set_string("recent_symbols", self.recent_symbols.join("\u{1f}"));
-        storage.set_string("recent_colors", hex_list(&self.recent_colors));
+        self.pens.save(storage);
+        self.symbols.save(storage);
         self.translate.save(storage);
         storage.set_string("toolbar_wrap", if self.toolbar_wrap { "1" } else { "0" }.into());
         storage.set_string("recent_files", self.recent_files.iter().map(|p| p.to_string_lossy().into_owned()).collect::<Vec<_>>().join("\u{1f}"));

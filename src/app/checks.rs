@@ -25,7 +25,7 @@ impl App {
                 }
                 Ok("colors") => egui::Popup::open_id(ctx, egui::Id::new("ink-text").with("pop")),
                 Ok("mycolors") => {
-                    self.my_colors = parse_colors("C00000,2F5597,548235,BF9000,7030A0");
+                    self.pens.mine = parse_colors("C00000,2F5597,548235,BF9000,7030A0");
                     egui::Popup::open_id(ctx, egui::Id::new("ink-text").with("pop"));
                     ctx.data_mut(|d| d.insert_temp(egui::Id::new("ink-text").with("more"), true));
                 }
