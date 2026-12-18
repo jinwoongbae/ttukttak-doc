@@ -675,7 +675,6 @@ impl App {
         });
         ui.add_space(10.0);
         ui.horizontal(|ui| {
-            ui.label(egui::RichText::new("🔒 키는 이 PC에만 암호화해 저장돼요").size(11.5).color(theme::TEXT_DIM));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if ui.add(egui::Label::new(egui::RichText::new("내 서버 쓰기 (Ollama 등)").size(11.5).color(theme::TEXT_DIM)).sense(Sense::click())).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                     self.service = Service::Custom;
@@ -924,10 +923,6 @@ impl App {
                         ui.end_row();
                     }
                 });
-                if t.editing_key {
-                    ui.add_space(2.0);
-                    ui.label(egui::RichText::new("키는 서비스마다 따로, 이 PC의 이 사용자만 풀 수 있게 암호화해 저장합니다. 키를 찾는 동안만 클립보드를 봅니다.").size(11.0).color(theme::TEXT_DIM));
-                }
                 ui.add_space(14.0);
                 ui.allocate_ui_with_layout(egui::vec2(ui.available_width(), 30.0), egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     let esc = ui.input(|i| i.key_pressed(Key::Escape));
