@@ -49,6 +49,8 @@ powershell -ExecutionPolicy Bypass -File scripts\package.ps1
 
 글꼴을 받고(`third_party\fonts`), `dist\ttukttak-doc-<버전>-windows-x64\` 폴더와 같은 이름의 `.zip`을 만듭니다. [Inno Setup](https://jrsoftware.org/isdl.php) 7이 있으면 설치 파일 `dist\ttukttak-doc-<버전>-setup.exe`도 만듭니다(`installer\ttukttak-doc.iss`). 기본은 "나만 설치"(관리자 권한 없이)이고, hwp·hwpx·docx를 "연결 프로그램" 목록에 넣으며, 기본 프로그램으로 지정하는 것은 설치할 때 고를 수 있습니다(기본은 꺼짐).
 
+태그(`v0.1.0` 등)를 올리면 GitHub Actions(`.github/workflows/release.yml`)가 같은 방법으로 빌드해 릴리스를 만듭니다. 코드 서명: [Code signing policy](CODE_SIGNING_POLICY.md). SignPath Foundation의 무료 서명을 신청할 준비가 되어 있고, 승인 전까지는 서명이 없어 처음 실행할 때 Windows SmartScreen 경고가 뜰 수 있습니다.
+
 C 런타임을 exe 안에 넣어 빌드하므로(`.cargo/config.toml`) Visual C++ 재배포 패키지가 없는 PC에서도 실행됩니다.
 
 ## 확인용 명령
