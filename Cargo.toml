@@ -1,6 +1,6 @@
 [package]
 name = "ttukttak-doc"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 description = "뚝딱문서 — 무료 문서 편집기 (hwp·hwpx·docx)"
 license = "GPL-3.0-or-later"
