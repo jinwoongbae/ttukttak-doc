@@ -80,7 +80,7 @@ pub struct App {
     /// Files opened or saved lately, newest first.
     recent_files: Vec<PathBuf>,
     /// The 머리말·꼬리말 window: header, footer, page number place.
-    hf_dlg: Option<(String, String, PageNumPos)>,
+    hf_dlg: Option<crate::features::header_footer::ui::Dialog>,
     /// Letter count for the status bar, kept until the text or selection changes.
     count_cache: (u64, Option<(Pos, Pos)>, String),
     /// A picture being resized by its handle: where it is, its shape, whether a move happened yet.
@@ -406,35 +406,13 @@ impl App {
 
     /// "Recover the documents left unsaved last time?"
     fn recover_window(&mut self, ctx: &egui::Context) {
+        use crate::features::recovery::ui::Answer;
         if self.recover.is_empty() {
             return;
         }
-        let mut answer = None;
-        egui::Modal::new(egui::Id::new("recover")).frame(egui::Frame::new().fill(theme::PANEL).stroke(Stroke::new(1.0, theme::BORDER)).corner_radius(12).inner_margin(20)).show(ctx, |ui| {
-            ui.set_width(400.0);
-            ui.label(egui::RichText::new("저장하지 못한 문서가 있습니다").heading().color(theme::TEXT));
-            ui.add_space(4.0);
-            ui.label(egui::RichText::new("지난번에 뚝딱문서가 저장하지 않은 채 꺼졌습니다. 그때 고치던 문서를 되살릴 수 있습니다.").color(theme::TEXT_DIM));
-            ui.add_space(6.0);
-            for (_, from) in &self.recover {
-                let name = from.as_ref().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "새 문서".into());
-                ui.label(egui::RichText::new(format!("• {name}")).color(theme::TEXT));
-            }
-            ui.add_space(10.0);
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui.add(egui::Button::new("나중에").min_size(egui::vec2(72.0, 30.0))).clicked() {
-                    answer = Some(0);
-                }
-                if ui.add(egui::Button::new("버리기").min_size(egui::vec2(72.0, 30.0))).clicked() {
-                    answer = Some(2);
-                }
-                if ui.add(egui::Button::new(egui::RichText::new("되살리기").color(Color32::WHITE).strong()).fill(theme::ACCENT_DIM).stroke(Stroke::new(1.0, theme::ACCENT)).min_size(egui::vec2(96.0, 30.0))).clicked() {
-                    answer = Some(1);
-                }
-            });
-        });
+        let answer = crate::features::recovery::ui::ask(ctx, &self.recover);
         match answer {
-            Some(1) => {
+            Some(Answer::Restore) => {
                 for (copy, from) in std::mem::take(&mut self.recover) {
                     match crate::entities::document::api::open(&copy) {
                         Ok(mut d) => {
@@ -458,68 +436,30 @@ impl App {
                 }
                 self.relayout();
             }
-            Some(2) => {
+            Some(Answer::Discard) => {
                 for (copy, _) in std::mem::take(&mut self.recover) {
                     crate::features::recovery::model::discard(&copy);
                 }
             }
-            Some(_) => self.recover.clear(),
+            Some(Answer::Later) => self.recover.clear(),
             None => {}
         }
     }
 
     /// The 머리말·꼬리말 window.
     fn header_window(&mut self, ctx: &egui::Context) {
-        let Some((mut h, mut f, mut n)) = self.hf_dlg.take() else { return };
-        let mut done = None;
-        egui::Modal::new(egui::Id::new("header-footer")).frame(egui::Frame::new().fill(theme::PANEL).stroke(Stroke::new(1.0, theme::BORDER)).corner_radius(12).inner_margin(20)).show(ctx, |ui| {
-            ui.set_width(420.0);
-            ui.label(egui::RichText::new("머리말·꼬리말").heading().color(theme::TEXT));
-            ui.add_space(8.0);
-            ui.label(egui::RichText::new("머리말 (쪽마다 맨 위)").color(theme::TEXT_DIM));
-            ui.add(egui::TextEdit::multiline(&mut h).desired_rows(2).desired_width(f32::INFINITY).hint_text("예: 회사 이름, 문서 제목"));
-            ui.add_space(6.0);
-            ui.label(egui::RichText::new("꼬리말 (쪽마다 맨 아래)").color(theme::TEXT_DIM));
-            ui.add(egui::TextEdit::multiline(&mut f).desired_rows(2).desired_width(f32::INFINITY));
-            ui.add_space(6.0);
-            ui.horizontal(|ui| {
-                ui.label(egui::RichText::new("쪽 번호").color(theme::TEXT_DIM));
-                let places = [
-                    (PageNumPos::None, "넣지 않음"),
-                    (PageNumPos::BottomCenter, "아래 가운데"),
-                    (PageNumPos::BottomRight, "아래 오른쪽"),
-                    (PageNumPos::BottomLeft, "아래 왼쪽"),
-                    (PageNumPos::TopCenter, "위 가운데"),
-                    (PageNumPos::TopRight, "위 오른쪽"),
-                    (PageNumPos::TopLeft, "위 왼쪽"),
-                ];
-                let cur = places.iter().find(|p| p.0 == n).map(|p| p.1).unwrap_or("넣지 않음");
-                egui::ComboBox::from_id_salt("pagenum").selected_text(cur).show_ui(ui, |ui| {
-                    for (pos, name) in places {
-                        ui.selectable_value(&mut n, pos, name);
-                    }
-                });
-            });
-            if self.ed.doc.sections.len() > 1 {
-                ui.label(egui::RichText::new("커서가 있는 구역에만 적용됩니다").size(11.0).color(theme::TEXT_DIM));
-            }
-            ui.add_space(10.0);
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui.add(egui::Button::new("취소").min_size(egui::vec2(72.0, 30.0))).clicked() || ui.input(|i| i.key_pressed(Key::Escape)) {
-                    done = Some(false);
-                }
-                if ui.add(egui::Button::new(egui::RichText::new("적용").color(Color32::WHITE).strong()).fill(theme::ACCENT_DIM).stroke(Stroke::new(1.0, theme::ACCENT)).min_size(egui::vec2(72.0, 30.0))).clicked() {
-                    done = Some(true);
-                }
-            });
-        });
-        match done {
+        let Some(dlg) = &mut self.hf_dlg else { return };
+        match crate::features::header_footer::ui::show(ctx, dlg, self.ed.doc.sections.len() > 1) {
             Some(true) => {
-                self.ed.set_header_footer(&h, &f, n);
+                let d = self.hf_dlg.take().unwrap();
+                self.ed.set_header_footer(&d.header, &d.footer, d.num);
                 self.want_focus = true;
             }
-            Some(false) => self.want_focus = true,
-            None => self.hf_dlg = Some((h, f, n)),
+            Some(false) => {
+                self.hf_dlg = None;
+                self.want_focus = true;
+            }
+            None => {}
         }
     }
 
@@ -1643,7 +1583,8 @@ impl App {
                         self.open_page_setup();
                     }
                     if tool_button(ui, Icon::HeaderFooter, "머리말", "머리말·꼬리말·쪽 번호").clicked() {
-                        self.hf_dlg = Some(self.ed.header_footer());
+                        let (header, footer, num) = self.ed.header_footer();
+                        self.hf_dlg = Some(crate::features::header_footer::ui::Dialog { header, footer, num });
                     }
                 });
             }
@@ -2653,6 +2594,10 @@ impl eframe::App for App {
                 }
                 ctx.memory_mut(|m| m.request_focus(egui::Id::new("document")));
             }
+        }
+        if self.frames == 5 && self.capture.is_some() && std::env::var("TTDOC_SHOW").as_deref() == Ok("header") {
+            let (header, footer, num) = self.ed.header_footer();
+            self.hf_dlg = Some(crate::features::header_footer::ui::Dialog { header, footer, num });
         }
         // 쪽 추가 checked: two pages, then a new one put after the first.
         if self.capture.is_some() && std::env::var("TTDOC_SHOW").as_deref() == Ok("addpage") {
