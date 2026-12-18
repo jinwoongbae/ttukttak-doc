@@ -5,6 +5,8 @@ mod entities;
 mod features;
 #[cfg(test)]
 mod fuzz_tests;
+#[cfg(test)]
+mod layers;
 mod shared;
 mod widgets;
 

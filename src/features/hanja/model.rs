@@ -136,12 +136,6 @@ mod tests {
         let mut e = ed("우리 eogkr");
         let j = target(&mut e).unwrap();
         assert_eq!(j.list, vec!["대학"]);
-        // 한/영 고침, both ways.
-        assert!(crate::features::han_eng_fix::model::fix_input_mode(&mut e));
-        assert_eq!(text(&e), "우리 대학\n");
-        let mut e = ed("ㅗ디ㅣㅐ");
-        assert!(crate::features::han_eng_fix::model::fix_input_mode(&mut e));
-        assert_eq!(text(&e), "hello\n");
     }
 
     #[test]

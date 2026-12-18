@@ -14,3 +14,27 @@ pub fn fix_input_mode(ed: &mut Editor) -> bool {
     ed.replace_text(&at, text.chars().count(), &fixed);
     true
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::entities::document::model::Document;
+
+    fn ed(text: &str) -> Editor {
+        let mut e = Editor::new(Document::blank());
+        e.insert(text);
+        e
+    }
+
+    #[test]
+    fn wrong_mode_is_fixed_both_ways() {
+        let mut e = ed("우리 eogkr");
+        assert!(fix_input_mode(&mut e));
+        assert_eq!(e.doc.plain_text(), "우리 대학\n");
+        let mut e = ed("ㅗ디ㅣㅐ");
+        assert!(fix_input_mode(&mut e));
+        assert_eq!(e.doc.plain_text(), "hello\n");
+        let mut e = ed("우리 ");
+        assert!(!fix_input_mode(&mut e));
+    }
+}
