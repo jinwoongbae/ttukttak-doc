@@ -8,6 +8,9 @@ use crate::shared::lib::fonts::FontDb;
 use crate::entities::document::layout::{Item, PageBox};
 use crate::entities::document::model::{Color, Document, LineKind};
 
+/// How far a made-up bold is widened sideways, as a share of the text size.
+const BOLD_WIDEN: f32 = 0.045;
+
 #[derive(Default)]
 pub struct Renderer {
     glyphs: HashMap<(usize, u16), Option<tiny_skia::Path>>,
@@ -108,11 +111,16 @@ impl Renderer {
                     if *fake_italic {
                         t = t.pre_concat(Transform::from_row(1.0, 0.0, -0.2, 1.0, 0.0, 0.0));
                     }
-                    let t = t.post_concat(base);
-                    pm.fill_path(&path, &p, FillRule::Winding, t, None);
+                    pm.fill_path(&path, &p, FillRule::Winding, t.post_concat(base), None);
                     if *fake_bold {
-                        let s = Stroke { width: f.upem * 0.035, ..Default::default() };
-                        pm.stroke_path(&path, &p, &s, t, None);
+                        // Overstruck sideways, as word processors make bold
+                        // from a face that has none: upright strokes thicken
+                        // and level ones stay thin, so a serif face (바탕)
+                        // keeps its look instead of turning blocky.
+                        for step in 1..=3 {
+                            let o = t.post_concat(Transform::from_translate(size * BOLD_WIDEN * step as f32 / 3.0, 0.0));
+                            pm.fill_path(&path, &p, FillRule::Winding, o.post_concat(base), None);
+                        }
                     }
                 }
             }
