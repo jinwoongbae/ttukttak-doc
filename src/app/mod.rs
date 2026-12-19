@@ -3,6 +3,9 @@
 mod dialogs;
 mod checks;
 pub mod cli;
+pub mod describe;
+pub mod headless;
+pub mod mcp;
 mod document_view;
 mod files;
 mod keys;

@@ -548,6 +548,63 @@ impl Document {
         d
     }
 
+    /// Puts `other`'s body at the end of the first … last section, with its
+    /// styles, borders and pictures taken over.
+    pub fn append_document(&mut self, other: Document) {
+        let cs: Vec<usize> = other.char_styles.iter().map(|c| intern(&mut self.char_styles, c.clone())).collect();
+        let ps: Vec<usize> = other.para_styles.iter().map(|p| intern(&mut self.para_styles, p.clone())).collect();
+        let bf: Vec<usize> = other.border_fills.iter().map(|b| intern(&mut self.border_fills, b.clone())).collect();
+        let base = self.images.len();
+        self.images.extend(other.images);
+        fn remap(blocks: &mut [Block], cs: &[usize], ps: &[usize], bf: &[usize], base: usize) {
+            for b in blocks {
+                match b {
+                    Block::Para(p) => {
+                        p.ps = ps.get(p.ps).copied().unwrap_or(0);
+                        for r in &mut p.runs {
+                            r.cs = cs.get(r.cs).copied().unwrap_or(0);
+                            if let RunKind::Picture(pic) = &mut r.kind {
+                                pic.image += base;
+                            }
+                        }
+                    }
+                    Block::Table(t) => {
+                        for c in &mut t.cells {
+                            c.bf = bf.get(c.bf).copied().unwrap_or(0);
+                            remap(&mut c.blocks, cs, ps, bf, base);
+                        }
+                    }
+                }
+            }
+        }
+        if self.sections.is_empty() {
+            self.sections.push(Section::default());
+        }
+        let last = self.sections.last_mut().unwrap();
+        // A lone empty paragraph (a blank document) gives way.
+        if let [Block::Para(p)] = last.blocks.as_slice()
+            && p.is_empty()
+        {
+            last.blocks.clear();
+        }
+        for mut s in other.sections {
+            remap(&mut s.blocks, &cs, &ps, &bf, base);
+            last.blocks.extend(s.blocks);
+        }
+    }
+
+    /// Puts all text in the font `name` (Korean and Latin alike); text in
+    /// a fixed-width font such as code keeps its Latin font.
+    pub fn set_font_everywhere(&mut self, name: &str) {
+        const FIXED: [&str; 6] = ["Consolas", "D2Coding", "Courier New", "Cascadia Mono", "Cascadia Code", "Lucida Console"];
+        for cs in &mut self.char_styles {
+            cs.font = name.to_string();
+            if !FIXED.iter().any(|f| cs.latin.eq_ignore_ascii_case(f)) {
+                cs.latin = name.to_string();
+            }
+        }
+    }
+
     pub fn note_skipped(&mut self, what: &str) {
         if let Some(e) = self.skipped.iter_mut().find(|(n, _)| n == what) {
             e.1 += 1;

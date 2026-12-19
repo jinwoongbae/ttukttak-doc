@@ -14,6 +14,14 @@ use std::path::PathBuf;
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    // An MCP server for AI tools, on stdin/stdout.
+    if args.first().is_some_and(|a| a == "--mcp") {
+        if let Err(e) = app::mcp::serve() {
+            eprintln!("{e}");
+            std::process::exit(1);
+        }
+        return;
+    }
     // Command-line use (`--help` lists it): no window.
     if args.first().is_some_and(|a| app::cli::COMMANDS.contains(&a.as_str())) {
         attach_console();

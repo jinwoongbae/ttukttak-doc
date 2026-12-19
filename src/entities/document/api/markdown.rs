@@ -11,13 +11,41 @@
 use crate::entities::document::model::*;
 use std::path::Path;
 
+/// How to write Markdown for this reader, for people and AI tools.
+pub const GUIDE: &str = "# 제목 1 … ###### 제목 6     크고 진한 제목
+빈 줄로 문단을 나눕니다. 이어진 줄은 한 문단으로 붙고, 줄 끝에 공백 두 개나 \\ 를 두면 그 자리에서 줄을 바꿉니다.
+**진하게**  *기울임*  ~~취소선~~  `코드`  [글](주소)는 글만
+- 글머리표 (* + 도 됨), 1. 번호 목록, 두 칸 들여 쓰면 안쪽 목록
+> 인용 (회색 기울임, 들여씀)
+```로 감싼 줄은 코드 (고정폭 글꼴)
+| 이름 | 값 |       표: 둘째 줄이 |---|:---:|---:| 이면 표 (: 로 왼쪽·가운데·오른쪽 정렬)
+|---|---:|          첫 줄은 머리 줄 (진하게, 회색 바탕, 쪽마다 반복)
+| 가 | 1 |
+![설명](그림.png)    한 줄에 그림만 있으면 그림 (경로는 .md 파일 기준, 글 너비에 맞춤)
+\\newpage 또는 <!-- pagebreak -->    새 쪽
+글꼴은 맑은 고딕 10pt가 기본이고 (바꿀 수 있음), 쪽은 A4 (한글 기본 여백)입니다.";
+
+/// Heading sizes for 10 pt text; other text sizes scale them.
 const HEADING_SIZE: [f32; 6] = [20.0, 16.0, 13.0, 11.5, 10.5, 10.0];
 const LIST_HANG: f32 = 18.0;
 const CODE_FONT: &str = "Consolas";
 
+/// The look of the text made: its font and size (headings scale with it).
+#[derive(Clone, Debug)]
+pub struct Style {
+    pub font: String,
+    pub size: f32,
+}
+
+impl Default for Style {
+    fn default() -> Self {
+        Style { font: CharStyle::default().font, size: 10.0 }
+    }
+}
+
 /// Plain text: every line a paragraph.
-pub fn from_text(text: &str) -> Document {
-    let mut b = Builder::new(None);
+pub fn from_text(text: &str, style: &Style) -> Document {
+    let mut b = Builder::new(None, style);
     for line in text.lines() {
         let ps = b.ps(&ParaStyle::default());
         b.para(vec![(line.to_string(), Look::default())], ps);
@@ -26,8 +54,8 @@ pub fn from_text(text: &str) -> Document {
 }
 
 /// `base` is the folder images are looked for in.
-pub fn from_markdown(text: &str, base: Option<&Path>) -> Document {
-    let mut b = Builder::new(base);
+pub fn from_markdown(text: &str, base: Option<&Path>, style: &Style) -> Document {
+    let mut b = Builder::new(base, style);
     let lines: Vec<&str> = text.lines().collect();
     let mut i = 0;
     let mut para: Vec<String> = Vec::new();
@@ -286,18 +314,22 @@ struct Builder<'a> {
     doc: Document,
     blocks: Vec<Block>,
     base: Option<&'a Path>,
+    style: &'a Style,
     page_break: bool,
 }
 
 impl<'a> Builder<'a> {
-    fn new(base: Option<&'a Path>) -> Self {
+    fn new(base: Option<&'a Path>, style: &'a Style) -> Self {
         let mut doc = Document::blank();
         doc.sections[0].blocks.clear();
-        Builder { doc, blocks: Vec::new(), base, page_break: false }
+        Builder { doc, blocks: Vec::new(), base, style, page_break: false }
     }
 
+    /// `size` is for 10 pt text: it scales with the chosen size.
     fn cs(&mut self, look: Look, size: f32, gray: bool) -> usize {
-        let mut cs = CharStyle { size, bold: look.bold, italic: look.italic, strike: look.strike, ..Default::default() };
+        let size = (size * self.style.size / 10.0 * 2.0).round() / 2.0;
+        let font = self.style.font.clone();
+        let mut cs = CharStyle { font: font.clone(), latin: font, size, bold: look.bold, italic: look.italic, strike: look.strike, ..Default::default() };
         if look.code {
             cs.latin = CODE_FONT.into();
             cs.highlight = Some(Color(240, 240, 240));
@@ -470,13 +502,27 @@ impl<'a> Builder<'a> {
 mod tests {
     use super::*;
 
+    fn from_markdown_default(t: &str, base: Option<&Path>) -> Document {
+        from_markdown(t, base, &Style::default())
+    }
+
+    #[test]
+    fn the_chosen_font_and_size() {
+        let d = from_markdown("# 제목\n\n본문 `code`", None, &Style { font: "나눔고딕".into(), size: 12.0 });
+        let sizes: Vec<(String, String, f32)> = d.sections[0].blocks.iter().filter_map(|b| if let Block::Para(p) = b { Some(p) } else { None }).flat_map(|p| p.runs.iter().map(|r| &d.char_styles[r.cs])).map(|c| (c.font.clone(), c.latin.clone(), c.size)).collect();
+        assert_eq!(sizes[0], ("나눔고딕".into(), "나눔고딕".into(), 24.0));
+        assert_eq!(sizes[1], ("나눔고딕".into(), "나눔고딕".into(), 12.0));
+        // Code keeps its fixed-width Latin font.
+        assert_eq!(sizes[2].1, CODE_FONT);
+    }
+
     fn texts(d: &Document) -> Vec<String> {
         d.sections[0].blocks.iter().filter_map(|b| if let Block::Para(p) = b { Some(p.plain_text()) } else { None }).collect()
     }
 
     #[test]
     fn headings_paragraphs_and_lists() {
-        let d = from_markdown("# 제목\n\n첫 줄\n이어지는 줄\n\n- 하나\n- 둘\n  - 안쪽\n1. 첫째\n\n> 인용\n", None);
+        let d = from_markdown_default("# 제목\n\n첫 줄\n이어지는 줄\n\n- 하나\n- 둘\n  - 안쪽\n1. 첫째\n\n> 인용\n", None);
         assert_eq!(texts(&d), ["제목", "첫 줄 이어지는 줄", "• 하나", "• 둘", "• 안쪽", "1. 첫째", "인용"]);
         let Block::Para(h) = &d.sections[0].blocks[0] else { panic!() };
         let cs = &d.char_styles[h.runs[0].cs];
@@ -500,7 +546,7 @@ mod tests {
 
     #[test]
     fn tables_and_page_breaks() {
-        let d = from_markdown("앞\n\n| 이름 | 값 |\n|---|---:|\n| 가 | 1 |\n| 나 | 2 |\n\n\\newpage\n\n뒤", None);
+        let d = from_markdown_default("앞\n\n| 이름 | 값 |\n|---|---:|\n| 가 | 1 |\n| 나 | 2 |\n\n\\newpage\n\n뒤", None);
         let t = d.sections[0].blocks.iter().find_map(|b| if let Block::Table(t) = b { Some(t) } else { None }).unwrap();
         assert_eq!((t.rows(), t.col_widths.len()), (3, 2));
         let Block::Para(v) = &t.cells[t.cell_at(1, 1).unwrap()].blocks[0] else { panic!() };
@@ -513,7 +559,7 @@ mod tests {
 
     #[test]
     fn a_missing_picture_is_noted() {
-        let d = from_markdown("![로고](없는그림.png)", None);
+        let d = from_markdown_default("![로고](없는그림.png)", None);
         assert_eq!(texts(&d), ["[그림 없음: 로고]"]);
         assert_eq!(d.skipped, vec![("그림".to_string(), 1)]);
     }

@@ -93,7 +93,7 @@ C 런타임을 exe 안에 넣어 빌드하므로(`.cargo/config.toml`) Visual C+
 `ttukttak-doc --help`가 사용법을, `--markdown`이 Markdown으로 문서 쓰는 법을 보여 줍니다.
 
 ```
-ttukttak-doc --convert 보고서.md 보고서.hwpx      # Markdown(.md)·글(.txt)로 새 문서 (.hwpx .docx .pdf)
+ttukttak-doc --convert 보고서.md 보고서.hwpx --font 나눔고딕 --size 11   # Markdown(.md)·글(.txt)로 새 문서 (.hwpx .docx .pdf)
 ttukttak-doc --convert 문서.hwp 문서.docx         # 형식 바꾸기 (hwp·hwpx·docx → hwpx·docx·pdf)
 ttukttak-doc --replace 양식.hwpx 결과.hwpx {이름} 홍길동 {날짜} "5월 2일"   # 찾아 바꾸기 (양식 채우기)
 ttukttak-doc --info 문서.hwpx                     # 쪽 수, 표, 그림, 글꼴, 문단 목록을 JSON으로
@@ -103,6 +103,20 @@ ttukttak-doc --shot 문서.docx 쪽.png 2            # 2쪽을 그림으로
 
 Markdown은 제목, 진하게·기울임·취소선, 목록, 인용, 코드, 표, 그림, 새 쪽(`\newpage`)을 옮깁니다.
 `--replace`는 하나도 못 찾은 글자가 있으면 종료 코드 1로 끝납니다.
+`--font 바탕`은 모든 글자를 그 글꼴로, `--size 12`는 Markdown으로 만들 때 본문 크기(제목은 비례)를 정합니다.
+설치된 글꼴 이름은 `ttukttak-doc --fonts 고딕`처럼 찾습니다.
+
+## AI로 문서 만들기 (MCP)
+
+`ttukttak-doc --mcp`는 MCP(Model Context Protocol) 서버로 돌아갑니다. Claude 같은 AI가 Markdown으로 내용을
+넣어 문서를 만들고, 양식을 채우고, 쪽을 그림으로 보며 확인한 뒤 hwpx·docx·pdf로 저장합니다. 창은 뜨지 않습니다.
+
+```
+claude mcp add ttukttak-doc -- "C:\경로\ttukttak-doc.exe" --mcp
+```
+
+도구: `write_markdown`(새로 쓰기·덧붙이기, 글꼴·크기), `open_document`, `document_info`, `read_text`,
+`replace_text`(양식 채우기), `set_font`, `list_fonts`, `render_page`(쪽을 그림으로), `save_document`.
 
 ## 코드 구조
 
