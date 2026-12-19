@@ -124,7 +124,7 @@ impl App {
     }
 
     pub(super) fn write_to(&mut self, p: PathBuf) -> bool {
-        match crate::entities::document::api::save(&self.ed.doc, &p) {
+        match crate::entities::document::api::save_with_fonts(&self.ed.doc, &p, Some(&self.fonts)) {
             Ok(()) => {
                 self.ed.doc.path = Some(p.clone());
                 self.ed.doc.format = Format::from_path(&p);
@@ -134,12 +134,40 @@ impl App {
                 self.recovery.forget(self.uid);
                 self.recent.remember(&p);
                 self.status = format!("저장했습니다: {}", p.display());
+                self.check_fonts(&p);
                 true
             }
             Err(e) => {
                 self.status = e;
                 false
             }
+        }
+    }
+
+    /// After saving to `p`: tells about fonts the reader will most likely
+    /// not see, in a window the first time for this file and these fonts,
+    /// on the status line after that.
+    fn check_fonts(&mut self, p: &std::path::Path) {
+        let Some(fmt) = Format::from_path(p) else { return };
+        let left = crate::entities::document::api::fonts_left_out(&self.ed.doc, &self.fonts, fmt);
+        if left.is_empty() {
+            return;
+        }
+        let app = if fmt == Format::Docx { "워드" } else { "한컴오피스" };
+        // The file's name only: with the fonts, the whole path would not fit.
+        let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        self.status = format!("저장했습니다: {name} · {app}에 없을 수 있는 글꼴: {}", left.join(", "));
+        let key = (p.to_path_buf(), left.clone());
+        if !self.font_noticed.contains(&key) {
+            self.font_noticed.push(key);
+            self.font_notice = Some((left, fmt));
+        }
+    }
+
+    pub(super) fn font_notice_window(&mut self, ctx: &egui::Context) {
+        let Some((fonts, fmt)) = &self.font_notice else { return };
+        if crate::features::save_format::ui::font_notice(ctx, fonts, *fmt) {
+            self.font_notice = None;
         }
     }
 

@@ -323,3 +323,36 @@ fn writes_hwpx_samples_as_docx() {
         }
     }
 }
+
+#[test]
+fn embedded_fonts_are_obfuscated_and_listed() {
+    use std::io::Read;
+    let doc = rich_doc();
+    let font: Vec<u8> = (0..100u8).collect();
+    let fonts = [EmbeddedFont { name: "뚝딱체".into(), bold: false, italic: false, data: font.clone() }, EmbeddedFont { name: "뚝딱체".into(), bold: true, italic: false, data: font.clone() }];
+    let bytes = write_with_fonts(&doc, &fonts).unwrap();
+    let mut z = zip::ZipArchive::new(std::io::Cursor::new(bytes.clone())).unwrap();
+    let mut text = |n: &str| {
+        let mut s = String::new();
+        z.by_name(n).unwrap().read_to_string(&mut s).unwrap();
+        s
+    };
+    let table = text("word/fontTable.xml");
+    assert!(table.contains(r#"<w:font w:name="뚝딱체">"#) && table.contains("embedRegular") && table.contains("embedBold"));
+    assert!(text("[Content_Types].xml").contains(r#"Extension="odttf""#));
+    assert!(text("word/_rels/document.xml.rels").contains("fontTable.xml"));
+    assert!(text("word/settings.xml").contains("<w:embedTrueTypeFonts/>"));
+    // Undoing the XOR with the key from the table gives the font back.
+    let key = table.split(r#"w:fontKey=""#).nth(1).unwrap().split('"').next().unwrap().to_string();
+    let mut odttf = Vec::new();
+    z.by_name("word/fonts/font1.odttf").unwrap().read_to_end(&mut odttf).unwrap();
+    assert_ne!(odttf, font);
+    let hex: String = key.chars().filter(|c| c.is_ascii_hexdigit()).collect();
+    for i in 0..32 {
+        let j = i % 16;
+        odttf[i] ^= u8::from_str_radix(&hex[30 - 2 * j..32 - 2 * j], 16).unwrap();
+    }
+    assert_eq!(odttf, font);
+    // The file still reads.
+    assert_eq!(read(&bytes).unwrap().plain_text(), doc.plain_text());
+}

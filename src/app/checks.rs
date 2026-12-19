@@ -51,6 +51,13 @@ impl App {
                 }
             }
             Ok("table") => egui::Popup::open_id(ctx, egui::Id::new("table-menu")),
+            // TTDOC_SAVE=<file>: save the open document there, as the save
+            // button would (with the notice about fonts the reader lacks).
+            Ok("fontnotice") => {
+                if let Ok(p) = std::env::var("TTDOC_SAVE") {
+                    self.write_to(PathBuf::from(p));
+                }
+            }
             Ok("page") => self.open_page_setup(),
             Ok("pageapply") => {
                 self.ed.insert("가로 용지에 좁은 여백으로 바꾼 쪽입니다. ".repeat(12).as_str());

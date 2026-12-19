@@ -37,6 +37,19 @@ struct FaceInfo {
     class: FontClass,
     bold: bool,
     italic: bool,
+    /// In the Windows font folder, so whoever gets a document most likely
+    /// has it too; fonts that came with this program or that the user put
+    /// in their own folder are the ones worth embedding.
+    common: bool,
+}
+
+/// A face of a family, to embed in a document.
+#[derive(Clone, Debug)]
+pub struct FaceFile {
+    pub path: PathBuf,
+    pub index: u32,
+    pub bold: bool,
+    pub italic: bool,
 }
 
 /// A loaded font plus what has to be faked because the family has no such style.
@@ -132,9 +145,16 @@ impl FontDb {
         for d in ["/usr/share/fonts", "/System/Library/Fonts", "/Library/Fonts"] {
             dirs.push(PathBuf::from(d));
         }
+        let windows = std::env::var_os("WINDIR").map(|w| PathBuf::from(w).join("Fonts")).unwrap_or_else(|| PathBuf::from(r"C:\Windows\Fonts"));
         let mut faces = Vec::new();
         for d in dirs {
+            let from = faces.len();
             scan_dir(&d, &mut faces, 0);
+            if d == windows {
+                for f in &mut faces[from..] {
+                    f.common = true;
+                }
+            }
         }
         let mut db = FontDb { faces, loaded: HashMap::new(), fonts: Vec::new(), cache: HashMap::new(), fallbacks: Vec::new() };
         for name in FALLBACK {
@@ -152,6 +172,24 @@ impl FontDb {
         let n = name.trim().to_lowercase();
         let f = self.faces.iter().filter(|f| f.names.contains(&n)).min_by_key(|f| f.bold as u8 + f.italic as u8)?;
         Some((f.path.clone(), f.index))
+    }
+
+    /// The faces of `name` that are not Windows' own, so a document using
+    /// them should carry them: regular, bold, italic and bold italic, each
+    /// once. Empty when the family is a Windows font or not here at all.
+    pub fn faces_to_embed(&self, name: &str) -> Vec<FaceFile> {
+        let n = name.trim().to_lowercase();
+        let all: Vec<&FaceInfo> = self.faces.iter().filter(|f| f.names.contains(&n)).collect();
+        if all.is_empty() || all.iter().any(|f| f.common) {
+            return Vec::new();
+        }
+        let mut out: Vec<FaceFile> = Vec::new();
+        for f in all {
+            if !out.iter().any(|o| o.bold == f.bold && o.italic == f.italic) {
+                out.push(FaceFile { path: f.path.clone(), index: f.index, bold: f.bold, italic: f.italic });
+            }
+        }
+        out
     }
 
     pub fn has_family(&self, name: &str) -> bool {
@@ -389,7 +427,7 @@ fn scan_file(p: &Path, out: &mut Vec<FaceInfo>) -> std::io::Result<()> {
         if !names.is_empty() {
             let display = hangul.or(typo).or(fam).unwrap_or_else(|| names[0].clone());
             let class = classify(&names, &panose);
-            out.push(FaceInfo { path: p.to_path_buf(), index: index as u32, names, display, hangul: has_hangul, class, bold, italic });
+            out.push(FaceInfo { path: p.to_path_buf(), index: index as u32, names, display, hangul: has_hangul, class, bold, italic, common: false });
         }
     }
     Ok(())

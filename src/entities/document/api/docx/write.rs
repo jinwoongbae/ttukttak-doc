@@ -106,7 +106,74 @@ struct W<'a> {
     used_images: Vec<bool>,
 }
 
+/// A font face to carry inside the document, as a TrueType file (already
+/// cut down to the characters used).
+pub struct EmbeddedFont {
+    /// The family name the document's text names.
+    pub name: String,
+    pub bold: bool,
+    pub italic: bool,
+    pub data: Vec<u8>,
+}
+
 pub fn write(doc: &Document) -> Result<Vec<u8>, String> {
+    write_with_fonts(doc, &[])
+}
+
+/// A random font key in GUID form, `{XXXXXXXX-XXXX-XXXX-XXXX-XXXXXXXXXXXX}`.
+fn font_key(n: usize) -> String {
+    use std::hash::{BuildHasher, Hasher};
+    let mut b = [0u8; 16];
+    for (i, half) in b.chunks_mut(8).enumerate() {
+        let mut h = std::collections::hash_map::RandomState::new().build_hasher();
+        h.write_usize(n * 2 + i);
+        h.write_u128(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0));
+        half.copy_from_slice(&h.finish().to_be_bytes());
+    }
+    let x: String = b.iter().map(|v| format!("{v:02X}")).collect();
+    format!("{{{}-{}-{}-{}-{}}}", &x[0..8], &x[8..12], &x[12..16], &x[16..20], &x[20..32])
+}
+
+/// Word's font obfuscation (ECMA-376 Part 1, 17.8.1): the first 32 bytes
+/// XORed with the key's bytes, read from the end of its hex digits.
+fn obfuscate(data: &[u8], key: &str) -> Vec<u8> {
+    let hex: String = key.chars().filter(|c| c.is_ascii_hexdigit()).collect();
+    let k: Vec<u8> = (0..16).map(|j| u8::from_str_radix(&hex[30 - 2 * j..32 - 2 * j], 16).unwrap_or(0)).collect();
+    let mut out = data.to_vec();
+    for (i, b) in out.iter_mut().take(32).enumerate() {
+        *b ^= k[i % 16];
+    }
+    out
+}
+
+/// The font table, naming each embedded family with its obfuscated faces.
+fn font_table(fonts: &[EmbeddedFont], rels: &mut Rels, parts: &mut Vec<(String, Vec<u8>)>) -> String {
+    let mut s = format!(r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:fonts xmlns:w="{NS_W}" xmlns:r="{NS_R}">"#);
+    let mut names: Vec<&str> = Vec::new();
+    for f in fonts {
+        if !names.contains(&f.name.as_str()) {
+            names.push(&f.name);
+        }
+    }
+    for name in names {
+        let _ = write!(s, r#"<w:font w:name="{}"><w:charset w:val="81"/><w:family w:val="auto"/><w:pitch w:val="variable"/>"#, esc(name));
+        // Word wants them in this order.
+        for (bold, italic, tag) in [(false, false, "embedRegular"), (true, false, "embedBold"), (false, true, "embedItalic"), (true, true, "embedBoldItalic")] {
+            let Some(f) = fonts.iter().find(|f| f.name == name && f.bold == bold && f.italic == italic) else { continue };
+            let n = parts.iter().filter(|(p, _)| p.starts_with("word/fonts/")).count() + 1;
+            let key = font_key(n);
+            let target = format!("fonts/font{n}.odttf");
+            parts.push((format!("word/{target}"), obfuscate(&f.data, &key)));
+            let id = rels.add("font", target);
+            let _ = write!(s, r#"<w:{tag} r:id="{id}" w:fontKey="{key}"/>"#);
+        }
+        s.push_str("</w:font>");
+    }
+    s.push_str("</w:fonts>");
+    s
+}
+
+pub fn write_with_fonts(doc: &Document, fonts: &[EmbeddedFont]) -> Result<Vec<u8>, String> {
     let mut w = W { doc, next_drawing: 1, used_images: vec![false; doc.images.len()] };
     let mut parts: Vec<(String, Vec<u8>)> = Vec::new();
     let mut overrides: Vec<(String, &str)> = Vec::new();
@@ -114,6 +181,14 @@ pub fn write(doc: &Document) -> Result<Vec<u8>, String> {
     let mut doc_rels = Rels::default();
     doc_rels.add("styles", "styles.xml".into());
     doc_rels.add("settings", "settings.xml".into());
+    if !fonts.is_empty() {
+        doc_rels.add("fontTable", "fontTable.xml".into());
+        let mut font_rels = Rels::default();
+        let table = font_table(fonts, &mut font_rels, &mut parts);
+        parts.push(("word/fontTable.xml".into(), table.into_bytes()));
+        parts.push(("word/_rels/fontTable.xml.rels".into(), font_rels.xml().into_bytes()));
+        overrides.push(("/word/fontTable.xml".into(), "fontTable"));
+    }
 
     // Headers and footers first, so the section properties can name them.
     let mut hf_ids: Vec<(Option<String>, Option<String>)> = Vec::new();
@@ -185,6 +260,9 @@ pub fn write(doc: &Document) -> Result<Vec<u8>, String> {
     }
 
     let mut ct = String::from(r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/>"#);
+    if !fonts.is_empty() {
+        ct.push_str(r#"<Default Extension="odttf" ContentType="application/vnd.openxmlformats-officedocument.obfuscatedFont"/>"#);
+    }
     for e in &exts {
         if e != "xml" && e != "rels" {
             let _ = write!(ct, r#"<Default Extension="{e}" ContentType="{}"/>"#, content_type(e));
@@ -211,7 +289,7 @@ pub fn write(doc: &Document) -> Result<Vec<u8>, String> {
         ("word/document.xml".into(), document.into_bytes()),
         ("word/_rels/document.xml.rels".into(), doc_rels.xml().into_bytes()),
         ("word/styles.xml".into(), styles(doc).into_bytes()),
-        ("word/settings.xml".into(), settings(doc).into_bytes()),
+        ("word/settings.xml".into(), settings(doc, !fonts.is_empty()).into_bytes()),
     ];
     files.extend(parts);
 
@@ -360,10 +438,13 @@ fn styles(doc: &Document) -> String {
     )
 }
 
-fn settings(doc: &Document) -> String {
+fn settings(doc: &Document, embeds: bool) -> String {
     let tab = doc.para_styles.first().map(|p| p.tab).unwrap_or(36.0).max(1.0);
+    // Word keeps embedding the fonts when it saves the file again, and only
+    // the characters used, as we did.
+    let embed = if embeds { "<w:embedTrueTypeFonts/><w:saveSubsetFonts/>" } else { "" };
     format!(
-        r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:settings xmlns:w="{NS_W}"><w:defaultTabStop w:val="{}"/><w:characterSpacingControl w:val="doNotCompress"/><w:compat><w:compatSetting w:name="compatibilityMode" w:uri="http://schemas.microsoft.com/office/word" w:val="15"/></w:compat><w:themeFontLang w:val="en-US" w:eastAsia="ko-KR"/></w:settings>"#,
+        r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:settings xmlns:w="{NS_W}">{embed}<w:defaultTabStop w:val="{}"/><w:characterSpacingControl w:val="doNotCompress"/><w:compat><w:compatSetting w:name="compatibilityMode" w:uri="http://schemas.microsoft.com/office/word" w:val="15"/></w:compat><w:themeFontLang w:val="en-US" w:eastAsia="ko-KR"/></w:settings>"#,
         tw(tab)
     )
 }

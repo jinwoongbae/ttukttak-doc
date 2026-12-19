@@ -81,6 +81,10 @@ pub struct App {
     view_h: f32,
     /// Asking before overwriting a file with things the program drops.
     confirm_lossy: bool,
+    /// After saving: fonts the reader most likely lacks, and the kind saved.
+    font_notice: Option<(Vec<String>, Format)>,
+    /// (file, fonts) already told about, so saving again does not ask again.
+    font_noticed: Vec<(std::path::PathBuf, Vec<String>)>,
     /// 모양 복사.
     painter: crate::features::format_painter::model::FormatPainter,
     /// Files opened or saved lately.
@@ -182,6 +186,8 @@ impl App {
             clip: None,
             view_h: 600.0,
             confirm_lossy: false,
+            font_notice: None,
+            font_noticed: Vec::new(),
             painter: Default::default(),
             recent: crate::features::recent_files::model::RecentFiles::load(cc.storage),
             hf_dlg: None,
@@ -356,6 +362,7 @@ impl eframe::App for App {
 
         self.format_window(&ctx);
         self.lossy_window(&ctx);
+        self.font_notice_window(&ctx);
         self.header_window(&ctx);
         self.hanja_window(&ctx);
         self.translate_window(&ctx);

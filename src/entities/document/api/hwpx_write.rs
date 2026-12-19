@@ -404,7 +404,8 @@ impl SecWriter<'_> {
         let rows = t.rows();
         let cols = t.col_widths.len();
         let tw = u(t.width());
-        let th: i64 = t.row_heights.iter().map(|h| u(*h)).sum();
+        let row_heights = fitted_row_heights(self.doc, t);
+        let th: i64 = row_heights.iter().map(|h| u(*h)).sum();
         let align = match t.align {
             Align::Center => "CENTER",
             Align::Right => "RIGHT",
@@ -431,7 +432,7 @@ impl SecWriter<'_> {
             row_cells.sort_by_key(|c| c.col);
             for c in row_cells {
                 let w: f32 = t.col_widths[c.col.min(cols)..(c.col + c.cols).min(cols)].iter().sum();
-                let h: f32 = t.row_heights[c.row.min(rows)..(c.row + c.rows).min(rows)].iter().sum();
+                let h: f32 = row_heights[c.row.min(rows)..(c.row + c.rows).min(rows)].iter().sum();
                 let va = match c.valign {
                     VAlign::Top => "TOP",
                     VAlign::Center => "CENTER",
@@ -472,6 +473,94 @@ fn media_type(ext: &str) -> &'static str {
         "emf" => "image/x-emf",
         _ => "application/octet-stream",
     }
+}
+
+/// Row heights to write. Hancom Office takes a cell's height as the
+/// smallest it may be, and when it is 0 (a Word row left to fit its
+/// content) grows the row too little, so text runs into the borders. Each
+/// row gets at least the height its cells' content needs, reckoned without
+/// fonts and on the low side: what wraps more than reckoned, Hancom still
+/// grows to fit, but a row reckoned too tall would stay too tall.
+fn fitted_row_heights(doc: &Document, t: &Table) -> Vec<f32> {
+    let rows = t.rows();
+    let cols = t.col_widths.len();
+    let mut rh = t.row_heights.clone();
+    let need = |c: &Cell| {
+        let w: f32 = t.col_widths[c.col.min(cols)..(c.col + c.cols).min(cols)].iter().sum();
+        blocks_height(doc, &c.blocks, (w - c.margin[0] - c.margin[1]).max(4.0)) + c.margin[2] + c.margin[3]
+    };
+    for c in t.cells.iter().filter(|c| c.rows == 1 && c.row < rows) {
+        rh[c.row] = rh[c.row].max(need(c));
+    }
+    for c in t.cells.iter().filter(|c| c.rows > 1 && c.row < rows) {
+        let end = (c.row + c.rows).min(rows);
+        let have: f32 = rh[c.row..end].iter().sum();
+        let h = need(c);
+        if h > have {
+            rh[end - 1] += h - have;
+        }
+    }
+    rh
+}
+
+/// Height of blocks laid at `width`, reckoned from font sizes and line
+/// spacing; letters are taken as narrow (Hangul and Han a full em, others
+/// half) so that wrapping is counted low rather than high.
+fn blocks_height(doc: &Document, blocks: &[Block], width: f32) -> f32 {
+    let mut h = 0.0;
+    for b in blocks {
+        h += match b {
+            Block::Table(t) => fitted_row_heights(doc, t).iter().sum::<f32>() + t.out_margin[2] + t.out_margin[3],
+            Block::Para(p) => {
+                let ps = doc.para_styles.get(p.ps).cloned().unwrap_or_default();
+                let inner = (width - ps.left - ps.right).max(4.0);
+                let mut size: f32 = 0.0;
+                let mut lines = 1.0;
+                let mut x = ps.indent.max(0.0);
+                let mut objects: f32 = 0.0;
+                for r in &p.runs {
+                    let cs = doc.char_styles.get(r.cs);
+                    let sz = cs.map(|c| c.size).unwrap_or(10.0);
+                    let ratio = cs.map(|c| c.ratio).filter(|r| *r > 0.0).unwrap_or(100.0) / 100.0;
+                    size = size.max(sz);
+                    match &r.kind {
+                        RunKind::Text(s) => {
+                            for ch in s.chars() {
+                                let em = if (ch as u32) >= 0x1100 { 1.0 } else { 0.5 };
+                                x += sz * em * ratio;
+                                if x > inner {
+                                    lines += 1.0;
+                                    x = sz * em * ratio;
+                                }
+                            }
+                        }
+                        RunKind::LineBreak => {
+                            lines += 1.0;
+                            x = 0.0;
+                        }
+                        RunKind::Tab => x += sz * 2.0,
+                        RunKind::Picture(pic) => objects = objects.max(pic.height),
+                        RunKind::Object { height, .. } => objects = objects.max(*height),
+                    }
+                }
+                if size == 0.0 {
+                    size = 10.0;
+                }
+                let pitch = match ps.line {
+                    LineSpacing::Percent(v) => size * v / 100.0,
+                    // Word's line is the font's own height, for Korean faces
+                    // up to 1.6 em; written as 120 % it is drawn as tall as
+                    // that in Hancom, so the row needs the font's height.
+                    LineSpacing::Multiple(m) => size * 1.6 * m,
+                    LineSpacing::Exactly(v) => v,
+                    LineSpacing::AtLeast(v) => v.max(size * 1.2),
+                };
+                let line_h = pitch.max(size);
+                ps.before + ps.after + line_h * (lines - 1.0) + line_h.max(objects)
+            }
+        };
+    }
+    h
 }
 
 pub fn write(doc: &Document) -> Result<Vec<u8>, String> {
@@ -533,6 +622,31 @@ pub fn write(doc: &Document) -> Result<Vec<u8>, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn auto_height_rows_get_their_content_height() {
+        let mut d = Document::blank();
+        let cs = intern(&mut d.char_styles, CharStyle { size: 11.0, ..Default::default() });
+        let ps = intern(&mut d.para_styles, ParaStyle { line: LineSpacing::Multiple(1.0), ..Default::default() });
+        let cell = |r, n: usize| {
+            let blocks = (0..n)
+                .map(|_| {
+                    let mut p = Para::new(ps);
+                    p.insert_text(0, "칸", cs);
+                    Block::Para(p)
+                })
+                .collect();
+            Cell { row: r, col: 0, rows: 1, cols: 1, blocks, bf: 0, valign: VAlign::Top, margin: [5.4, 5.4, 0.0, 0.0] }
+        };
+        // Rows left at 0, as Word's "fit the content" rows are read.
+        let t = Table { col_widths: vec![200.0], row_heights: vec![0.0, 0.0], cells: vec![cell(0, 1), cell(1, 2)], align: Align::Left, out_margin: [0.0; 4], repeat_header: false, inline: false };
+        let rh = fitted_row_heights(&d, &t);
+        assert!(rh[0] >= 11.0 * 1.5, "{rh:?}");
+        assert!((rh[1] - 2.0 * rh[0]).abs() < 0.01, "{rh:?}");
+        // A height already set and big enough stays as it is.
+        let t2 = Table { row_heights: vec![40.0, 40.0], ..t };
+        assert_eq!(fitted_row_heights(&d, &t2), vec![40.0, 40.0]);
+    }
 
     #[test]
     fn round_trip_keeps_text_styles_tables() {

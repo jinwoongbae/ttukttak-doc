@@ -104,3 +104,34 @@ pub fn ask_format(ctx: &egui::Context, name: &str, format: Option<Format>) -> Op
         None
     }
 }
+
+/// "These fonts will look different there": after saving as `format`,
+/// naming `fonts` the reader most likely lacks. True when closed.
+pub fn font_notice(ctx: &egui::Context, fonts: &[String], format: Format) -> bool {
+    let mut close = false;
+    let list = fonts.join(", ");
+    let (title, body) = match format {
+        Format::Docx => (
+            "워드에서 다르게 보일 글꼴이 있습니다",
+            format!("{list}은(는) 문서 안에 넣을 수 없는 글꼴이라(글꼴 만든 곳이 막았거나 .otf 방식), 이 글꼴이 없는 PC의 워드에서는 다른 글꼴로 바뀌어 보입니다. 받는 분이 같은 글꼴을 설치하면 그대로 보입니다."),
+        ),
+        _ => (
+            "한컴오피스에서는 적용되지 않는 글꼴이 있습니다",
+            format!("{list}은(는) 한컴오피스에 들어 있지 않은 글꼴입니다. 한글 문서는 글꼴을 함께 담아 보낼 수 없어서, 이 글꼴이 없는 PC의 한글에서는 다른 글꼴로 바뀌어 보이고 줄이 나뉘는 곳도 달라질 수 있습니다.\n\n그대로 보여야 하면 받는 분이 같은 글꼴을 설치하거나, 워드 문서(docx)로 저장해 보내세요. docx에는 글꼴이 함께 들어갑니다."),
+        ),
+    };
+    egui::Modal::new(egui::Id::new("font-notice")).frame(egui::Frame::new().fill(theme::PANEL).stroke(Stroke::new(1.0, theme::BORDER)).corner_radius(12).inner_margin(20)).show(ctx, |ui| {
+        ui.set_width(420.0);
+        ui.label(egui::RichText::new(title).heading().color(theme::TEXT));
+        ui.add_space(4.0);
+        ui.label(egui::RichText::new(body).color(theme::TEXT_DIM));
+        ui.add_space(10.0);
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            let ok = ui.add(egui::Button::new(egui::RichText::new("확인").color(Color32::WHITE).strong()).fill(theme::ACCENT_DIM).stroke(Stroke::new(1.0, theme::ACCENT)).min_size(egui::vec2(72.0, 30.0)));
+            if ok.clicked() || ui.input(|i| i.key_pressed(Key::Escape) || i.key_pressed(Key::Enter)) {
+                close = true;
+            }
+        });
+    });
+    close
+}

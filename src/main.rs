@@ -45,7 +45,10 @@ fn main() {
     // ttukttak-doc --convert <in> <out>   saves in the format of <out>'s extension
     if args.first().map(String::as_str) == Some("--convert") && args.len() >= 3 {
         attach_console();
-        let r = io::open(&PathBuf::from(&args[1])).and_then(|d| io::save(&d, &PathBuf::from(&args[2])));
+        let out = PathBuf::from(&args[2]);
+        // A docx carries the fonts its reader may not have.
+        let db = out.extension().is_some_and(|e| e.eq_ignore_ascii_case("docx")).then(fonts::FontDb::system);
+        let r = io::open(&PathBuf::from(&args[1])).and_then(|d| io::save_with_fonts(&d, &out, db.as_ref()));
         if let Err(e) = r {
             eprintln!("{e}");
             std::process::exit(1);

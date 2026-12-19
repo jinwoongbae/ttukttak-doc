@@ -1,3 +1,4 @@
+pub mod font_embed;
 pub mod fonts;
 pub mod keymap;
 pub mod script;
