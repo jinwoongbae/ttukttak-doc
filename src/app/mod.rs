@@ -2,6 +2,7 @@
 
 mod dialogs;
 mod checks;
+pub mod cli;
 mod document_view;
 mod files;
 mod keys;

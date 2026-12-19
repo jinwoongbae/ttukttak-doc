@@ -15,7 +15,7 @@ cargo run --release -- [문서.hwpx]
 - **열기:** hwpx(한글 2010 이후의 XML 문서), hwp(한글 5.0 이후의 기본 형식), docx(워드). 파일을 창에 끌어다 놓아도 열립니다.
 - **보기:** 쪽 나누기, 글꼴·크기·진하게·기울임·밑줄·취소선·글자 색·형광펜, 위·아래 첨자, 장평·자간, 문단 정렬·들여쓰기·문단 간격·줄 간격(한글식 % 와 워드식 배수·고정·최소 모두), 표(칸 합치기, 테두리, 배경색, 세로 정렬), 그림, 글상자, 머리말·꼬리말, 쪽 번호. 아직 그대로 보여주지 못하는 것(수식, 도형, 차트 등)은 자리만 표시하고 상태 표시줄에 알려 줍니다.
 - **편집:** 글자 입력(한글 입력기 조합 중인 글자도 바로 보임), 지우기, 문단 나누기·합치기(Enter·Backspace), 줄 바꿈(Shift+Enter), 탭, 마우스로 위치 지정·끌어서 선택·더블클릭으로 낱말 선택, 방향키·Home·End·Ctrl+Home/End(Shift로 선택), 모두 선택, 잘라내기·복사·붙여넣기, 되돌리기·다시 하기, 글자 모양(글꼴·크기·진하게·기울임·밑줄·취소선·색), 문단 정렬, 찾기·바꾸기(Ctrl+F·Ctrl+H, 모두 바꾸기), 표 만들기·줄과 칸 넣기·지우기, 확대·축소
-- **저장:** hwpx, docx. PDF로 저장, 인쇄(PDF로 만들어 열어 줌)
+- **저장:** hwpx, docx. PDF로 저장, 인쇄(PDF로 만들어 열어 줌). 명령줄에서는 Markdown(.md)으로 쓴 글을 hwpx·docx·pdf 문서로 만들 수 있음
   - docx로 저장할 때, 문서가 쓰는 글꼴 중 Windows에 원래 없는 것(함께 설치되는 글꼴, 직접 넣은 글꼴)은 문서에 쓴 글자만 골라 파일 안에 넣습니다. 받는 사람의 워드에 그 글꼴이 없어도 같은 모양으로 보입니다. 글꼴 만든 곳이 넣기를 막은 글꼴과 PostScript 방식 글꼴(.otf, 예: Noto Sans KR)은 넣지 않습니다.
   - hwpx로 저장할 때 한컴오피스에 없는 글꼴(함께 설치되는 글꼴, 직접 넣은 글꼴)을 쓰고 있으면 알려 줍니다. 한글 문서는 글꼴을 담아 보낼 수 없어 받는 쪽 한글에서는 다른 글꼴로 바뀝니다. docx에 넣지 못한 글꼴도 같은 식으로 알려 줍니다. 같은 파일에서 같은 글꼴은 한 번만 창으로 묻고, 그 뒤로는 상태 표시줄에 적습니다.
 
@@ -87,13 +87,22 @@ powershell -ExecutionPolicy Bypass -File scripts\package.ps1
 
 C 런타임을 exe 안에 넣어 빌드하므로(`.cargo/config.toml`) Visual C++ 재배포 패키지가 없는 PC에서도 실행됩니다.
 
-## 확인용 명령
+## 명령줄로 쓰기 (창 없이)
+
+사람도, 명령을 실행할 수 있는 AI(Claude Code 등)도 창 없이 문서를 읽고 만들고 바꿉니다.
+`ttukttak-doc --help`가 사용법을, `--markdown`이 Markdown으로 문서 쓰는 법을 보여 줍니다.
 
 ```
-ttukttak-doc --shot <문서> <쪽.png> [쪽 번호]   한 쪽을 그림으로
-ttukttak-doc --text <문서>                     글자만 출력
-ttukttak-doc --convert <원본> <새 파일>         새 파일의 확장자 형식으로 저장
+ttukttak-doc --convert 보고서.md 보고서.hwpx      # Markdown(.md)·글(.txt)로 새 문서 (.hwpx .docx .pdf)
+ttukttak-doc --convert 문서.hwp 문서.docx         # 형식 바꾸기 (hwp·hwpx·docx → hwpx·docx·pdf)
+ttukttak-doc --replace 양식.hwpx 결과.hwpx {이름} 홍길동 {날짜} "5월 2일"   # 찾아 바꾸기 (양식 채우기)
+ttukttak-doc --info 문서.hwpx                     # 쪽 수, 표, 그림, 글꼴, 문단 목록을 JSON으로
+ttukttak-doc --text 문서.hwp                      # 글자만
+ttukttak-doc --shot 문서.docx 쪽.png 2            # 2쪽을 그림으로
 ```
+
+Markdown은 제목, 진하게·기울임·취소선, 목록, 인용, 코드, 표, 그림, 새 쪽(`\newpage`)을 옮깁니다.
+`--replace`는 하나도 못 찾은 글자가 있으면 종료 코드 1로 끝납니다.
 
 ## 코드 구조
 

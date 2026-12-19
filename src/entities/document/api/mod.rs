@@ -4,6 +4,7 @@ pub mod docx;
 pub mod hwp;
 pub mod hwpx;
 pub mod hwpx_write;
+pub mod markdown;
 pub mod pdf;
 
 use std::path::Path;
