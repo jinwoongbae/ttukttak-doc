@@ -1,3 +1,6 @@
+> **이 저장소는 보관되었습니다.** 뚝딱문서는 이제 [jinwoongbae/ttukttak](https://github.com/jinwoongbae/ttukttak/tree/main/apps/doc)의 `apps/doc`에서 개발합니다.
+> 지금까지의 커밋 기록은 모두 그쪽으로 옮겨 갔습니다. 예전 릴리스는 이 저장소에 그대로 있고, 새 릴리스는 새 저장소에 `doc-v…` 태그로 올라갑니다.
+
 # 뚝딱문서 (TtukttakDoc)
 
 무료 문서 편집기. 한글(hwp·hwpx)과 워드(docx) 문서를 열고, 고치고, 다시 저장합니다. Rust + egui.
